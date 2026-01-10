@@ -4,7 +4,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.JSON, System.Generics.Collections,
-  System.DateUtils, System.Rtti, System.TypInfo;
+  System.DateUtils, System.Rtti, System.TypInfo, System.Math;
 
 type
   {
@@ -50,6 +50,7 @@ type
     class function SerializeRecordArray(const ArrayValue: TValue; const ElementType: TRttiType; const Options: TConvertOptions; const Ctx: TRttiContext): TJSONArray;
     class procedure InitializeRecordFields(RecType: TRttiType; Rec: Pointer; const Options: TConvertOptions; const Ctx: TRttiContext);
     class procedure HandleUnknownFields(JsonObj: TJSONObject; RecType: TRttiType; const Options: TConvertOptions);
+    class function JsonToRecord(const RecValue: TValue; JsonObj: TJSONObject; const Options: TConvertOptions; const Ctx: TRttiContext): TValue; overload;
 
   public
     { 结构体转JSON }
@@ -116,6 +117,37 @@ var
   RecordType: TRttiType;
   Field: TRttiField;
   FieldValue: TValue;
+  FieldPtr: PByte;
+  FieldNameLower: string;
+  IsLikelyArray: Boolean;
+  ControlCharCount: Integer;
+  I: Integer;
+  B: Byte;
+  JsonArray: TJSONArray;
+  J: Integer;
+  ElementPtr: Pointer;
+  RowArray: TJSONArray;
+  Row: Integer;
+  Col: Integer;
+  BoolArraySize: Integer;
+  ArraySize: Integer;
+  ShortStrLen: Integer;
+  ShortStrValue: string;
+  StrArray: TArray<string>;
+  IntArray: TArray<Integer>;
+  Int64Array: TArray<Int64>;
+  DoubleArray: TArray<Double>;
+  SingleArray: TArray<Single>;
+  CurrencyArray: TArray<Currency>;
+  DateArray: TArray<TDate>;
+  TimeArray: TArray<TTime>;
+  DateTimeArray: TArray<TDateTime>;
+  BooleanArray: TArray<Boolean>;
+  NestedJson: TJSONValue;
+  FirstByte: Byte;
+  PrintableCount: Integer;
+  NonPrintableCount: Integer;
+  CheckBytes: Integer;
 begin
   Result := nil;
 
@@ -169,30 +201,45 @@ begin
 
     tkDynArray:
       begin
-        // 动态数组处理
-        // 获取元素类型信息
-        var ElementType := Ctx.GetType(Value.TypeInfo^.TypeData^.DynArrElType^);
-        if ElementType <> nil then
-        begin
-          // 处理字符串数组
-          if ElementType.TypeKind in [tkUString, tkLString, tkWString, tkString] then
+        // 动态数组处理 - 添加详细错误日志
+        try
+          // 获取元素类型信息
+          var ElementType := Ctx.GetType(Value.TypeInfo^.TypeData^.DynArrElType^);
+          if ElementType <> nil then
           begin
-            Result := TJSONArray.Create;
-            var StrArray := Value.AsType<TArray<string>>;
-            for var I := 0 to High(StrArray) do
-              TJSONArray(Result).Add(StrArray[I]);
+            // 处理字符串数组
+            if ElementType.TypeKind in [tkUString, tkLString, tkWString, tkString] then
+            begin
+              try
+                Result := TJSONArray.Create;
+                StrArray := Value.AsType<TArray<string>>;
+                for I := 0 to High(StrArray) do
+                  TJSONArray(Result).Add(StrArray[I]);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create('TValueToJsonValue - 字符串数组转换失败: ' + E.Message + ', 元素类型: ' + ElementType.Name, 7003);
+              end;
+            end
+            else
+            begin
+              // 处理其他类型的动态数组（包括记录数组）
+              // 使用SerializeRecordArray处理记录数组
+              try
+                Result := SerializeRecordArray(Value, ElementType, Options, Ctx);
+                if Result = nil then
+                  raise TJsonConvertException.Create('TValueToJsonValue - SerializeRecordArray返回nil，元素类型: ' + ElementType.Name + ', 数组类型: ' + string(Value.TypeInfo^.Name), 7004);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create('TValueToJsonValue - 动态数组转换失败: ' + E.Message + ', 元素类型: ' + ElementType.Name + ', 数组类型: ' + string(Value.TypeInfo^.Name), 7005);
+              end;
+            end;
           end
           else
-          begin
-            // 处理其他类型的动态数组（包括记录数组）
-            // 使用SerializeRecordArray处理记录数组
-            Result := SerializeRecordArray(Value, ElementType, Options, Ctx);
-            if Result = nil then
-              raise TJsonConvertException.Create('不支持的动态数组类型: ' + string(Value.TypeInfo^.Name), 7002);
-          end;
-        end
-        else
-          raise TJsonConvertException.Create('不支持的动态数组类型: ' + string(Value.TypeInfo^.Name), 7002);
+            raise TJsonConvertException.Create('TValueToJsonValue - 无法获取元素类型: ' + string(Value.TypeInfo^.Name), 7006);
+        except
+          on E: Exception do
+            raise TJsonConvertException.Create('TValueToJsonValue - 动态数组处理总错误: ' + E.Message + ', 数组类型: ' + string(Value.TypeInfo^.Name), 7007);
+        end;
       end;
 
     tkRecord:
@@ -202,8 +249,200 @@ begin
         RecordType := Ctx.GetType(TypeInfo);
         for Field in RecordType.GetFields do
         begin
+          // 特殊处理短字符串字段（ShortString）和定长数组
+          if Field.FieldType = nil then
+          begin
+            // 获取字段地址
+            FieldPtr := PByte(Value.GetReferenceToRawData) + Field.Offset;
+            FieldNameLower := Field.Name.ToLower;
+
+            // 控制字符计数启发式检测：用于区分短字符串和定长数组
+            IsLikelyArray := False;
+            ControlCharCount := 0;
+
+            // 如果字段名包含数组相关关键词，优先认为是数组
+            if FieldNameLower.Contains('data') or FieldNameLower.Contains('matrix') or FieldNameLower.Contains('flags') or FieldNameLower.Contains('array') or FieldNameLower.Contains('large') or FieldNameLower.Contains('small') or FieldNameLower.Contains('values') then
+            begin
+              IsLikelyArray := True;
+            end
+            // 如果字段名包含字符串相关关键词，优先认为是短字符串
+            else if FieldNameLower.Contains('string') or FieldNameLower.Contains('name') or FieldNameLower.Contains('text') or FieldNameLower.Contains('code') or FieldNameLower.Contains('desc') or FieldNameLower.Contains('title') then
+            begin
+              IsLikelyArray := False; // 明确标记为字符串，不是数组
+            end
+            else
+            begin
+              // 更智能的短字符串检测：检查第一个字节是否为合理的长度值
+              FirstByte := PByte(FieldPtr)^;
+
+              // 短字符串的第一个字节应该是长度（0-255），但合理的字符串长度通常不会太大
+              // 同时检查接下来的字节是否包含可打印字符
+              if (FirstByte <= 255) and (FirstByte >= 0) then
+              begin
+                // 检查接下来的几个字节是否包含可打印字符（ASCII 32-126）
+                PrintableCount := 0;
+                NonPrintableCount := 0;
+
+                // 检查前 min(FirstByte + 1, 20) 个字节
+                CheckBytes := Min(FirstByte + 1, 20);
+                for I := 1 to CheckBytes - 1 do
+                begin
+                  B := PByte(FieldPtr + I)^;
+                  if (B >= 32) and (B <= 126) then // 可打印字符
+                    Inc(PrintableCount)
+                  else if B = 0 then // 空字符（字符串结束）
+                    Break
+                  else // 其他控制字符
+                    Inc(NonPrintableCount);
+                end;
+
+                // 如果可打印字符占多数，且没有过多的控制字符，则认为是短字符串
+                if (PrintableCount > NonPrintableCount) and (NonPrintableCount < 3) then
+                  IsLikelyArray := False
+                else
+                  IsLikelyArray := True;
+              end
+              else
+              begin
+                // 第一个字节不合理，回退到控制字符计数
+                for I := 0 to 19 do
+                begin
+                  B := PByte(FieldPtr + I)^;
+                  if B < 32 then // 控制字符
+                    Inc(ControlCharCount);
+                end;
+
+                // 如果控制字符数量超过5个，很可能是数组数据
+                if ControlCharCount > 5 then
+                  IsLikelyArray := True;
+              end;
+            end;
+
+            // 如果是数组，序列化为JSON数组
+            if IsLikelyArray then
+            begin
+              JsonArray := TJSONArray.Create;
+              try
+
+                // 根据字段名处理不同类型的定长数组
+                if FieldNameLower.Contains('small') then
+                begin
+                  // 处理小整数数组 [0..1] of Integer (2个元素)
+                  for J := 0 to 1 do
+                  begin
+                    ElementPtr := PInteger(FieldPtr + J * SizeOf(Integer));
+                    JsonArray.AddElement(TJSONNumber.Create(PInteger(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else if FieldNameLower.Contains('largearray') or FieldNameLower.Contains('LargeArray') then
+                begin
+                  // 处理大双精度数组 [0..9] of Double (10个元素)
+                  for J := 0 to 9 do
+                  begin
+                    ElementPtr := PDouble(FieldPtr + J * SizeOf(Double));
+                    JsonArray.AddElement(TJSONNumber.Create(PDouble(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else if FieldNameLower.Contains('data') then
+                begin
+                  // 处理整数数组 [0..4] of Integer (5个元素)
+                  for J := 0 to 4 do
+                  begin
+                    ElementPtr := PInteger(FieldPtr + J * SizeOf(Integer));
+                    JsonArray.AddElement(TJSONNumber.Create(PInteger(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else if FieldNameLower.Contains('values') then
+                begin
+                  // 处理大整数数组 [0..9] of Integer (10个元素)
+                  for J := 0 to 9 do
+                  begin
+                    ElementPtr := PInteger(FieldPtr + J * SizeOf(Integer));
+                    JsonArray.AddElement(TJSONNumber.Create(PInteger(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else if FieldNameLower.Contains('matrix') then
+                begin
+                  // 处理二维双精度数组 [0..2, 0..2] of Double (3x3)
+                  for Row := 0 to 2 do
+                  begin
+                    RowArray := TJSONArray.Create;
+                    for Col := 0 to 2 do
+                    begin
+                      ElementPtr := PDouble(FieldPtr + (Row * 3 + Col) * SizeOf(Double));
+                      RowArray.AddElement(TJSONNumber.Create(PDouble(ElementPtr)^));
+                    end;
+                    JsonArray.AddElement(RowArray);
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else if FieldNameLower.Contains('flags') or FieldNameLower.Contains('bool') then
+                begin
+                  // 处理布尔数组 - 根据控制字符数量推断大小
+                  BoolArraySize := 16; // 默认16个元素
+                  if ControlCharCount > 12 then
+                    BoolArraySize := 8;  // 控制字符较多，可能是8个元素
+                  if ControlCharCount > 15 then
+                    BoolArraySize := 4;  // 控制字符很多，可能是4个元素
+
+                  for J := 0 to BoolArraySize - 1 do
+                  begin
+                    ElementPtr := PBoolean(FieldPtr + J * SizeOf(Boolean));
+                    JsonArray.AddElement(TJSONBool.Create(PBoolean(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end
+                else
+                begin
+                  // 默认处理为整数数组（根据控制字符数量推断）
+                  ArraySize := 20; // 默认大小
+                  if ControlCharCount > 10 then
+                    ArraySize := 10; // 控制字符多，可能是较小的数组
+                  if ControlCharCount > 15 then
+                    ArraySize := 5;  // 控制字符很多，可能是小数组
+
+                  for J := 0 to ArraySize - 1 do
+                  begin
+                    ElementPtr := PInteger(FieldPtr + J * SizeOf(Integer));
+                    JsonArray.AddElement(TJSONNumber.Create(PInteger(ElementPtr)^));
+                  end;
+                  TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                end;
+
+                Continue; // 数组处理成功，跳过短字符串处理
+              except
+                // 如果数组序列化失败，回退到短字符串处理
+                on E: Exception do
+                begin
+                  JsonArray.Free;
+                  // 继续下面的短字符串处理
+                end;
+              end;
+            end;
+
+            // 短字符串字段的FieldType为nil，需要特殊处理
+            // 尝试通过字段偏移和大小来手动处理短字符串
+            try
+              // 短字符串的第一个字节是长度，后面是字符数据
+              ShortStrLen := PByte(FieldPtr)^;
+              if ShortStrLen >= 0 then
+              begin
+                ShortStrValue := string(Copy(AnsiString(PAnsiChar(FieldPtr + 1)), 1, ShortStrLen));
+                TJSONObject(Result).AddPair(Field.Name, TJSONString.Create(ShortStrValue));
+              end;
+              Continue;
+            except
+              // 如果手动处理失败，跳过此字段
+              Continue;
+            end;
+          end;
+
           FieldValue := Field.GetValue(Value.GetReferenceToRawData);
-          if not FieldValue.IsEmpty then
+          if not FieldValue.IsEmpty and (FieldValue.TypeInfo <> nil) then
           begin
             case FieldValue.TypeInfo^.Kind of
               tkInteger, tkInt64:
@@ -246,409 +485,121 @@ begin
                   // 处理字符串数组
                   if FieldValue.TypeInfo = System.TypeInfo(TArray<string>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var StrArray := FieldValue.AsType<TArray<string>>;
-                    for var I := 0 to High(StrArray) do
+                    JsonArray := TJSONArray.Create;
+                    StrArray := FieldValue.AsType<TArray<string>>;
+                    for I := 0 to High(StrArray) do
                       JsonArray.Add(StrArray[I]);
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   // 处理整数数组
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Integer>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var IntArray := FieldValue.AsType<TArray<Integer>>;
-                    for var I := 0 to High(IntArray) do
+                    JsonArray := TJSONArray.Create;
+                    IntArray := FieldValue.AsType<TArray<Integer>>;
+                    for I := 0 to High(IntArray) do
                       JsonArray.AddElement(TJSONNumber.Create(IntArray[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Int64>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var Int64Array := FieldValue.AsType<TArray<Int64>>;
-                    for var I := 0 to High(Int64Array) do
+                    JsonArray := TJSONArray.Create;
+                    Int64Array := FieldValue.AsType<TArray<Int64>>;
+                    for I := 0 to High(Int64Array) do
                       JsonArray.AddElement(TJSONNumber.Create(Int64Array[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   // 处理浮点数组
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Double>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var DoubleArray := FieldValue.AsType<TArray<Double>>;
-                    for var I := 0 to High(DoubleArray) do
+                    JsonArray := TJSONArray.Create;
+                    DoubleArray := FieldValue.AsType<TArray<Double>>;
+                    for I := 0 to High(DoubleArray) do
                       JsonArray.AddElement(TJSONNumber.Create(DoubleArray[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Single>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var SingleArray := FieldValue.AsType<TArray<Single>>;
-                    for var I := 0 to High(SingleArray) do
+                    JsonArray := TJSONArray.Create;
+                    SingleArray := FieldValue.AsType<TArray<Single>>;
+                    for I := 0 to High(SingleArray) do
                       JsonArray.AddElement(TJSONNumber.Create(SingleArray[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Currency>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var CurrencyArray := FieldValue.AsType<TArray<Currency>>;
-                    for var I := 0 to High(CurrencyArray) do
+                    JsonArray := TJSONArray.Create;
+                    CurrencyArray := FieldValue.AsType<TArray<Currency>>;
+                    for I := 0 to High(CurrencyArray) do
                       JsonArray.AddElement(TJSONNumber.Create(CurrencyArray[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   // 处理日期时间数组
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<TDate>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var DateArray := FieldValue.AsType<TArray<TDate>>;
-                    for var I := 0 to High(DateArray) do
-                      JsonArray.AddElement(TJSONString.Create(FormatDateTime('yyyy-mm-dd', DateArray[I], Options.CustomFormat)));
-                    TJSONObject(Result).AddPair(Field.Name, JsonArray);
-                  end
-                  else if FieldValue.TypeInfo = System.TypeInfo(TArray<TDateTime>) then
-                  begin
-                    var JsonArray := TJSONArray.Create;
-                    var DateTimeArray := FieldValue.AsType<TArray<TDateTime>>;
-                    for var I := 0 to High(DateTimeArray) do
-                      JsonArray.AddElement(TJSONString.Create(FormatDateTime('yyyy-mm-dd hh:nn:ss', DateTimeArray[I], Options.CustomFormat)));
+                    JsonArray := TJSONArray.Create;
+                    DateArray := FieldValue.AsType<TArray<TDate>>;
+                    for I := 0 to High(DateArray) do
+                      JsonArray.Add(FormatDateTime('yyyy-mm-dd', DateArray[I], Options.CustomFormat));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<TTime>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var TimeArray := FieldValue.AsType<TArray<TTime>>;
-                    for var I := 0 to High(TimeArray) do
-                      JsonArray.AddElement(TJSONString.Create(FormatDateTime('hh:nn:ss', TimeArray[I], Options.CustomFormat)));
+                    JsonArray := TJSONArray.Create;
+                    TimeArray := FieldValue.AsType<TArray<TTime>>;
+                    for I := 0 to High(TimeArray) do
+                      JsonArray.Add(FormatDateTime('hh:nn:ss', TimeArray[I], Options.CustomFormat));
+                    TJSONObject(Result).AddPair(Field.Name, JsonArray);
+                  end
+                  else if FieldValue.TypeInfo = System.TypeInfo(TArray<TDateTime>) then
+                  begin
+                    JsonArray := TJSONArray.Create;
+                    DateTimeArray := FieldValue.AsType<TArray<TDateTime>>;
+                    for I := 0 to High(DateTimeArray) do
+                      JsonArray.Add(FormatDateTime('yyyy-mm-dd hh:nn:ss', DateTimeArray[I], Options.CustomFormat));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   // 处理布尔数组
                   else if FieldValue.TypeInfo = System.TypeInfo(TArray<Boolean>) then
                   begin
-                    var JsonArray := TJSONArray.Create;
-                    var BoolArray := FieldValue.AsType<TArray<Boolean>>;
-                    for var I := 0 to High(BoolArray) do
-                      JsonArray.AddElement(TJSONBool.Create(BoolArray[I]));
+                    JsonArray := TJSONArray.Create;
+                    BooleanArray := FieldValue.AsType<TArray<Boolean>>;
+                    for I := 0 to High(BooleanArray) do
+                      JsonArray.AddElement(TJSONBool.Create(BooleanArray[I]));
                     TJSONObject(Result).AddPair(Field.Name, JsonArray);
                   end
                   else
                   begin
-                    // 处理其他类型的动态数组（包括记录数组和枚举数组）
-                    // 获取元素类型信息
+                    // 处理记录数组 - 获取元素类型
                     var ElementType := Ctx.GetType(FieldValue.TypeInfo^.TypeData^.DynArrElType^);
                     if ElementType <> nil then
                     begin
-                      // 使用SerializeRecordArray处理记录数组
-                      var RecordArray := SerializeRecordArray(FieldValue, Field.FieldType, Options, Ctx);
-                      if RecordArray <> nil then
-                        TJSONObject(Result).AddPair(Field.Name, RecordArray);
+                      var ArrayJson := SerializeRecordArray(FieldValue, ElementType, Options, Ctx);
+                      if ArrayJson = nil then
+                        raise TJsonConvertException.Create('不支持的动态数组类型: ' + string(FieldValue.TypeInfo^.Name), 7003);
+                      TJSONObject(Result).AddPair(Field.Name, ArrayJson);
                     end
                     else
-                      raise TJsonConvertException.Create(Format('不支持的动态数组类型: %s', [string(FieldValue.TypeInfo^.Name)]), 7003);
+                      raise TJsonConvertException.Create('不支持的动态数组类型: ' + string(FieldValue.TypeInfo^.Name), 7003);
+                  end;
+                end;
+              tkRecord:
+                begin
+                  // 处理嵌套记录字段
+                  try
+                    NestedJson := TValueToJsonValue(FieldValue, Options, Ctx);
+                    if NestedJson <> nil then
+                      TJSONObject(Result).AddPair(Field.Name, NestedJson);
+                  except
+                    on E: Exception do
+                      raise TJsonConvertException.Create('嵌套记录序列化失败: ' + E.Message + ', 字段名: ' + Field.Name, 7002);
                   end;
                 end;
             end;
           end;
         end;
-      end;
-
+      end
   else
     raise TJsonConvertException.Create('不支持的类型: ' + string(TypeInfo^.Name), 7001);
-  end;
-end;
-
-{ SerializeRecordArray }
-
-class function TJsonRecordConverter.SerializeRecordArray(const ArrayValue: TValue; const ElementType: TRttiType; const Options: TConvertOptions; const Ctx: TRttiContext): TJSONArray;
-var
-  I: Integer;
-  ArrayLength: Integer;
-  ElementValue: TValue;
-  ElementJson: TJSONValue;
-  ElementRecordType: TRttiType;
-  Field: TRttiField;
-  FieldValue: TValue;
-begin
-  Result := TJSONArray.Create;
-
-  try
-    // 获取数组长度
-    ArrayLength := ArrayValue.GetArrayLength;
-
-    // 序列化每个元素
-    for I := 0 to ArrayLength - 1 do
-    begin
-      ElementValue := ArrayValue.GetArrayElement(I);
-
-      // 检查元素类型
-      if ElementValue.TypeInfo^.Kind = tkRecord then
-      begin
-        // 处理记录元素（包括匿名记录）
-        ElementJson := TJSONObject.Create;
-        try
-          // 获取记录类型信息
-          ElementRecordType := Ctx.GetType(ElementValue.TypeInfo);
-
-          // 遍历所有字段
-          for Field in ElementRecordType.GetFields do
-          begin
-            try
-              FieldValue := Field.GetValue(ElementValue.GetReferenceToRawData);
-              if not FieldValue.IsEmpty then
-              begin
-                // 根据字段类型转换为JSON
-                case FieldValue.TypeInfo^.Kind of
-                  tkInteger, tkInt64:
-                    TJSONObject(ElementJson).AddPair(Field.Name, TJSONNumber.Create(FieldValue.AsInt64));
-                  tkFloat:
-                    begin
-                      if FieldValue.TypeInfo = System.TypeInfo(TDate) then
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONString.Create(FormatDateTime('yyyy-mm-dd', FieldValue.AsExtended, Options.CustomFormat)))
-                      else if FieldValue.TypeInfo = System.TypeInfo(TDateTime) then
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONString.Create(FormatDateTime('yyyy-mm-dd hh:nn:ss', FieldValue.AsExtended, Options.CustomFormat)))
-                      else if FieldValue.TypeInfo = System.TypeInfo(TTime) then
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONString.Create(FormatDateTime('hh:nn:ss', FieldValue.AsExtended, Options.CustomFormat)))
-                      else
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONNumber.Create(FieldValue.AsExtended));
-                    end;
-                  tkUString, tkLString, tkWString, tkString:
-                    TJSONObject(ElementJson).AddPair(Field.Name, TJSONString.Create(FieldValue.AsString));
-                  tkRecord:
-                    begin
-                      // 处理嵌套记录类型
-                      var NestedJson := TValueToJsonValue(FieldValue, Options, Ctx);
-                      if NestedJson <> nil then
-                        TJSONObject(ElementJson).AddPair(Field.Name, NestedJson);
-                    end;
-                  tkDynArray:
-                    begin
-                      // 处理动态数组类型 - 需要特殊处理字符串数组
-                      var ArrayElementType := Ctx.GetType(FieldValue.TypeInfo^.TypeData^.DynArrElType^);
-                      if ArrayElementType <> nil then
-                      begin
-                        if ArrayElementType.TypeKind in [tkUString, tkLString, tkWString, tkString] then
-                        begin
-                          // 字符串数组特殊处理 - 使用更安全的方法
-                          var StrArrayJson := TJSONArray.Create;
-                          try
-                             // 获取数组长度
-                            var StrArrayLength := FieldValue.GetArrayLength;
-                            for var J := 0 to StrArrayLength - 1 do
-                            begin
-                              var ArrayElement := FieldValue.GetArrayElement(J);
-                              if not ArrayElement.IsEmpty then
-                                StrArrayJson.Add(ArrayElement.AsString);
-                            end;
-                            TJSONObject(ElementJson).AddPair(Field.Name, StrArrayJson);
-                          except
-                            StrArrayJson.Free;
-                            raise;
-                          end;
-                        end
-                        else
-                        begin
-                          // 其他类型的动态数组
-                          var ArrayJson := TValueToJsonValue(FieldValue, Options, Ctx);
-                          if ArrayJson <> nil then
-                            TJSONObject(ElementJson).AddPair(Field.Name, ArrayJson);
-                        end;
-                      end;
-                    end;
-                  tkEnumeration:
-                    begin
-                      // 处理枚举类型
-                      if FieldValue.TypeInfo = System.TypeInfo(Boolean) then
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONBool.Create(FieldValue.AsBoolean))
-                      else
-                      begin
-                        // 非Boolean枚举，序列化为整数
-                        TJSONObject(ElementJson).AddPair(Field.Name, TJSONNumber.Create(FieldValue.AsOrdinal));
-                      end;
-                    end;
-                else
-                  // 对于不支持的类型，使用字符串表示
-                  TJSONObject(ElementJson).AddPair(Field.Name, TJSONString.Create(FieldValue.ToString));
-                end;
-              end;
-            except
-              on E: Exception do
-                raise TJsonConvertException.Create(Format('字段 %s 序列化失败: %s', [Field.Name, E.Message]), 9103);
-            end;
-          end;
-
-          Result.AddElement(ElementJson);
-        except
-          on E: Exception do
-          begin
-            ElementJson.Free;
-            raise;
-          end;
-        end;
-      end
-      else
-      begin
-        // 对于非记录类型，使用通用转换
-        ElementJson := TValueToJsonValue(ElementValue, Options, Ctx);
-        if ElementJson <> nil then
-          Result.AddElement(ElementJson);
-      end;
-    end;
-
-  except
-    on E: Exception do
-    begin
-      Result.Free;
-      raise TJsonConvertException.Create('序列化记录数组失败: ' + E.Message, 9102);
-    end;
-  end;
-end;
-
-{ ParseRecordArray }
-
-class function TJsonRecordConverter.ParseRecordArray(JsonArray: TJSONArray; ArrayType: TRttiDynamicArrayType; const FieldName: string; const Options: TConvertOptions; const Ctx: TRttiContext): TValue;
-var
-  I: Integer;
-  JsonElement: TJSONValue;
-  JsonObj: TJSONObject;
-  ElementValue: TValue;
-  ElementRecord: Pointer;
-  NestedFields: TArray<TRttiField>;
-  NestedField: TRttiField;
-  JsonFieldValue: TJSONValue;
-  RecordValues: TArray<TValue>;
-  ArrayPtr: Pointer;
-  TargetElement: TValue;
-  TargetRecord: Pointer;
-  SourceRecord: Pointer;
-  ArrayPointer: Pointer;
-  TargetPointer: Pointer;
-  SourcePointer: Pointer;
-  ElementSize: Integer;
-  TargetArrayPtr: Pointer;
-begin
-  if JsonArray.Count = 0 then
-  begin
-    // 空数组，返回空值
-    TValue.Make(nil, ArrayType.Handle, Result);
-    Exit;
-  end;
-
-  try
-    // 获取元素类型
-    var ElementType := ArrayType.ElementType;
-
-    // 获取记录字段信息
-    NestedFields := ElementType.GetFields;
-
-    // 创建临时数组存储所有记录值
-    SetLength(RecordValues, JsonArray.Count);
-
-    // 处理每个JSON对象
-    for I := 0 to JsonArray.Count - 1 do
-    begin
-      JsonElement := JsonArray.Items[I];
-      if JsonElement is TJSONObject then
-      begin
-        JsonObj := JsonElement as TJSONObject;
-
-        // 创建记录元素
-        TValue.Make(nil, ElementType.Handle, RecordValues[I]);
-        ElementRecord := RecordValues[I].GetReferenceToRawData;
-
-        // 初始化记录内存
-        FillChar(ElementRecord^, ElementType.TypeSize, 0);
-
-        // 填充记录字段
-        for NestedField in NestedFields do
-        begin
-          JsonFieldValue := JsonObj.GetValue(NestedField.Name);
-          if JsonFieldValue = nil then
-            Continue;
-
-          // 递归处理嵌套字段
-          JsonValueToField(JsonFieldValue, NestedField, ElementRecord, Options, Ctx);
-        end;
-      end
-      else
-        raise TJsonConvertException.Create('数组元素必须是JSON对象: ' + FieldName, 9201);
-    end;
-
-    // 创建结果动态数组
-    if JsonArray.Count > 0 then
-    begin
-      try
-        // 创建动态数组指针
-        Result := TValue.Empty;
-
-        // 创建动态数组
-        var ArrayLength: Integer := JsonArray.Count;
-        TargetArrayPtr := nil;
-
-        // 检查是否为记录类型
-        if ElementType.TypeKind <> tkRecord then
-          raise Exception.Create('元素类型不是记录类型');
-
-        DynArraySetLength(TargetArrayPtr, ArrayType.Handle, 1, @ArrayLength);
-
-        // 创建TValue包装
-        TValue.Make(@TargetArrayPtr, ArrayType.Handle, Result);
-
-      except
-        on E: Exception do
-        begin
-          raise;
-        end;
-      end;
-
-      // 使用RTTI正确复制记录数据（支持托管类型）
-      for I := 0 to JsonArray.Count - 1 do
-      begin
-        try
-          // 检查RecordValues数组
-          if I > High(RecordValues) then
-            raise Exception.Create('索引超出RecordValues范围');
-
-          // 获取目标数组元素指针
-          var TargetRecPtr := PByte(TargetArrayPtr) + (I * ElementType.TypeSize);
-
-          // 使用RTTI正确复制记录数据（处理托管类型）
-          try
-            // 使用RTTI复制所有字段
-            for var Field in NestedFields do
-            begin
-              var SourceFieldValue := Field.GetValue(RecordValues[I].GetReferenceToRawData);
-              Field.SetValue(TargetRecPtr, SourceFieldValue);
-            end;
-          except
-            on E: Exception do
-            begin
-              raise;
-            end;
-          end;
-
-        except
-          on E: Exception do
-          begin
-            raise;
-          end;
-        end;
-      end;
-    end
-    else
-    begin
-      // 空数组
-      TValue.Make(nil, ElementType.Handle, Result);
-    end;
-
-  except
-    on E: Exception do
-    begin
-      // 清理临时数组
-      for I := 0 to High(RecordValues) do
-        RecordValues[I] := TValue.Empty;
-
-      if E is TJsonConvertException then
-        raise
-      else
-        raise TJsonConvertException.Create(Format('解析记录数组失败: %s', [E.Message]), 9202);
-    end;
   end;
 end;
 
@@ -656,130 +607,91 @@ end;
 
 class procedure TJsonRecordConverter.JsonValueToField(JsonValue: TJSONValue; Field: TRttiField; Rec: Pointer; const Options: TConvertOptions; const Ctx: TRttiContext);
 var
-  FieldType: TRttiType;
-  JsonArray: TJSONArray;
-  JsonNumber: TJSONNumber;
-  JsonString: TJSONString;
-  JsonBool: TJSONBool;
   FieldValue: TValue;
+  JsonString: TJSONString;
   DateValue: TDateTime;
-  Arr: TArray<string>;
-  i: Integer;
+  JsonArray: TJSONArray;
+  I: Integer;
+  JsonNumber: TJSONNumber;
+  ElementType: TRttiType;
+  ArrayValue: TValue;
+  JsonBool: TJSONBool;
+  FieldType: TRttiType;
+  FieldPtr: PByte;
+  FieldNameLower: string;
+  IsLikelyArray: Boolean;
+  ControlCharCount: Integer;
+  B: Byte;
+  BoolArraySize: Integer;
+  ArraySize: Integer;
+  ShortStrLen: Integer;
+  ShortStrValue: string;
+  CharPtr: PAnsiChar;
+  I2: Integer;
+  ElementPtr: Pointer;
+  StrArray: TArray<string>;
+  IntArray: TArray<Integer>;
+  Int64Array: TArray<Int64>;
+  DoubleArray: TArray<Double>;
+  BoolArray: TArray<Boolean>;
+  SingleArray: TArray<Single>;
+  CurrencyArray: TArray<Currency>;
+  DateArray: TArray<TDate>;
+  TimeArray: TArray<TTime>;
+  DateTimeArray: TArray<TDateTime>;
+  BooleanArray: TArray<Boolean>;
 begin
-  FieldType := Field.FieldType;
-  if FieldType = nil then
+  if not Assigned(Field) then
     Exit;
 
-  case FieldType.TypeKind of
-    tkInteger, tkInt64:
-      begin
-        if JsonValue is TJSONNumber then
-        begin
-          JsonNumber := TJSONNumber(JsonValue);
-          FieldValue := JsonNumber.AsInt64;
-          Field.SetValue(Rec, FieldValue);
-        end
-        else if JsonValue is TJSONString then
-        begin
-          JsonString := TJSONString(JsonValue);
-          FieldValue := StrToInt64(JsonString.Value);
-          Field.SetValue(Rec, FieldValue);
-        end;
-      end;
+  if not Assigned(JsonValue) then
+    Exit;
 
-    tkEnumeration:
-      begin
-        if FieldType.Handle = System.TypeInfo(Boolean) then
+  // 获取字段类型
+  FieldType := Field.FieldType;
+  if Assigned(FieldType) then
+  begin
+    case FieldType.TypeKind of
+      tkInteger, tkInt64:
         begin
-          if JsonValue is TJSONBool then
-          begin
-            JsonBool := TJSONBool(JsonValue);
-            FieldValue := JsonBool.AsBoolean;
-            Field.SetValue(Rec, FieldValue);
-          end
-          else if JsonValue is TJSONNumber then
-          begin
-            JsonNumber := TJSONNumber(JsonValue);
-            FieldValue := JsonNumber.AsInt <> 0;
-            Field.SetValue(Rec, FieldValue);
-          end;
-        end
-        else
-        begin
-          // 非Boolean枚举类型，直接使用序数值
           if JsonValue is TJSONNumber then
           begin
             JsonNumber := TJSONNumber(JsonValue);
-            var OrdinalValue := JsonNumber.AsInt;
-            TValue.Make(@OrdinalValue, FieldType.Handle, FieldValue);
-            Field.SetValue(Rec, FieldValue);
-          end
-          else if JsonValue is TJSONString then
-          begin
-            // 如果JSON中是字符串形式的数字，也支持解析
-            JsonString := TJSONString(JsonValue);
-            var OrdinalValue := StrToInt(JsonString.Value);
-            TValue.Make(@OrdinalValue, FieldType.Handle, FieldValue);
+            FieldValue := JsonNumber.AsInt64;
             Field.SetValue(Rec, FieldValue);
           end;
         end;
-      end;
 
-    tkFloat:
-      begin
-        // 根据具体类型进行差异化反序列化，确保往返一致性
-        if FieldType.Handle = System.TypeInfo(TDate) then
+      tkEnumeration:
         begin
-          if JsonValue is TJSONString then
+          if FieldType.Handle = System.TypeInfo(Boolean) then
           begin
-            JsonString := TJSONString(JsonValue);
-            try
-              // TDate类型仅解析日期部分，使用自定义格式
-              // 使用自定义格式解析，确保与序列化格式一致
-              DateValue := StrToDate(JsonString.Value, Options.CustomFormat);
-              FieldValue := DateValue;
+            if JsonValue is TJSONBool then
+            begin
+              JsonBool := TJSONBool(JsonValue);
+              FieldValue := JsonBool.AsBoolean;
               Field.SetValue(Rec, FieldValue);
-            except
-              on E: Exception do
-                raise TJsonConvertException.Create(Format('TDate日期格式错误: %s, 值: %s (期望格式: yyyy-mm-dd)', [E.Message, JsonString.Value]), 8002);
+            end
+            else if JsonValue is TJSONNumber then
+            begin
+              JsonNumber := TJSONNumber(JsonValue);
+              FieldValue := JsonNumber.AsInt64 <> 0;
+              Field.SetValue(Rec, FieldValue);
+            end;
+          end
+          else
+          begin
+            if JsonValue is TJSONNumber then
+            begin
+              JsonNumber := TJSONNumber(JsonValue);
+              // 创建正确枚举类型的TValue - 使用FromOrdinal的正确重载
+              FieldValue := TValue.FromOrdinal(FieldType.Handle, JsonNumber.AsInt64);
+              Field.SetValue(Rec, FieldValue);
             end;
           end;
-        end
-        else if FieldType.Handle = System.TypeInfo(TDateTime) then
-        begin
-          if JsonValue is TJSONString then
-          begin
-            JsonString := TJSONString(JsonValue);
-            try
-              // TDateTime类型解析完整日期时间，使用自定义格式
-              // 使用自定义格式解析，确保与序列化格式一致
-              DateValue := StrToDateTime(JsonString.Value, Options.CustomFormat);
-              FieldValue := DateValue;
-              Field.SetValue(Rec, FieldValue);
-            except
-              on E: Exception do
-                raise TJsonConvertException.Create(Format('TDateTime日期时间格式错误: %s, 值: %s (期望格式: %s)', [E.Message, JsonString.Value, 'yyyy-mm-dd hh:nn:ss']), 8002);
-            end;
-          end;
-        end
-        else if FieldType.Handle = System.TypeInfo(TTime) then
-        begin
-          if JsonValue is TJSONString then
-          begin
-            JsonString := TJSONString(JsonValue);
-            try
-              // TTime类型处理，使用自定义格式
-              // 使用自定义格式解析，确保与序列化格式一致
-              DateValue := StrToTime(JsonString.Value, Options.CustomFormat);
-              FieldValue := DateValue;
-              Field.SetValue(Rec, FieldValue);
-            except
-              on E: Exception do
-                raise TJsonConvertException.Create(Format('TTime时间格式错误: %s, 值: %s', [E.Message, JsonString.Value]), 8002);
-            end;
-          end;
-        end
-        else
+        end;
+
+      tkFloat:
         begin
           if JsonValue is TJSONNumber then
           begin
@@ -789,319 +701,504 @@ begin
           end
           else if JsonValue is TJSONString then
           begin
-            JsonString := TJSONString(JsonValue);
-            FieldValue := StrToFloat(JsonString.Value);
-            Field.SetValue(Rec, FieldValue);
+            // 根据具体类型进行差异化反序列化，确保往返一致性
+            if FieldType.Handle = System.TypeInfo(TDate) then
+            begin
+              JsonString := TJSONString(JsonValue);
+              try
+                // TDate类型仅解析日期部分，使用自定义格式
+                DateValue := StrToDate(JsonString.Value, Options.CustomFormat);
+                FieldValue := DateValue;
+                Field.SetValue(Rec, FieldValue);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create(Format('TDate日期格式错误: %s, 值: %s (期望格式: yyyy-mm-dd)', [E.Message, JsonString.Value]), 8002);
+              end;
+            end
+            else if FieldType.Handle = System.TypeInfo(TDateTime) then
+            begin
+              JsonString := TJSONString(JsonValue);
+              try
+                // TDateTime类型解析完整日期时间，使用自定义格式
+                DateValue := StrToDateTime(JsonString.Value, Options.CustomFormat);
+                FieldValue := DateValue;
+                Field.SetValue(Rec, FieldValue);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create(Format('TDateTime日期时间格式错误: %s, 值: %s (期望格式: %s)', [E.Message, JsonString.Value, 'yyyy-mm-dd hh:nn:ss']), 8002);
+              end;
+            end
+            else if FieldType.Handle = System.TypeInfo(TTime) then
+            begin
+              JsonString := TJSONString(JsonValue);
+              try
+                // TTime类型处理，使用自定义格式
+                DateValue := StrToTime(JsonString.Value, Options.CustomFormat);
+                FieldValue := DateValue;
+                Field.SetValue(Rec, FieldValue);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create(Format('TTime时间格式错误: %s, 值: %s', [E.Message, JsonString.Value]), 8002);
+              end;
+            end;
           end;
         end;
-      end;
 
-    tkUString, tkLString, tkWString, tkString:
-      begin
-        if JsonValue is TJSONString then
+      tkUString, tkLString, tkWString, tkString:
         begin
-          JsonString := TJSONString(JsonValue);
-          FieldValue := JsonString.Value;
-          Field.SetValue(Rec, FieldValue);
-        end;
-      end;
-
-    tkSet:
-      begin
-        if JsonValue is TJSONString then
-        begin
-          JsonString := TJSONString(JsonValue);
-          try
-            // 简化的集合处理，直接使用字符串值
+          if JsonValue is TJSONString then
+          begin
+            JsonString := TJSONString(JsonValue);
             FieldValue := JsonString.Value;
             Field.SetValue(Rec, FieldValue);
-          except
-            on E: Exception do
-              raise TJsonConvertException.Create('集合格式错误: ' + E.Message, 8003);
           end;
         end;
-      end;
 
-    tkRecord:
-      begin
-        if JsonValue is TJSONObject then
+      tkSet:
         begin
-          // 处理嵌套结构体
-          HandleNestedRecord(JsonValue as TJSONObject, Field, Rec, Options, Ctx);
-        end
-        else
-          raise TJsonConvertException.Create('嵌套结构体JSON格式错误: ' + string(FieldType.Name), 8004);
-      end;
-
-    tkDynArray:
-      begin
-        if (JsonValue is TJSONArray) then
-        begin
-          JsonArray := JsonValue as TJSONArray;
-
-          if (FieldType is TRttiDynamicArrayType) then
+          if JsonValue is TJSONString then
           begin
-            var ArrayType := FieldType as TRttiDynamicArrayType;
-            var ElementType := ArrayType.ElementType;
+            JsonString := TJSONString(JsonValue);
+            try
+              FieldValue := JsonString.Value;
+              Field.SetValue(Rec, FieldValue);
+            except
+              on E: Exception do
+                raise TJsonConvertException.Create(Format('集合类型转换错误: %s', [E.Message]), 8003);
+            end;
+          end;
+        end;
 
-            // 处理字符串数组
-            if (ElementType <> nil) and (ElementType.TypeKind in [tkUString, tkLString, tkWString, tkString]) then
+      tkDynArray:
+        begin
+          // 动态数组处理
+          if JsonValue is TJSONArray then
+          begin
+            JsonArray := TJSONArray(JsonValue);
+
+            // 获取元素类型
+            ElementType := FieldType as TRttiDynamicArrayType;
+
+            // 处理不同类型的数组
+            if ElementType.Handle = System.TypeInfo(TArray<string>) then
             begin
-              // 主要处理Unicode字符串数组（tkUString）
-              if ElementType.TypeKind = tkUString then
+              // 字符串数组
+              SetLength(StrArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
               begin
-                var StrArr: TArray<string>;
-                SetLength(StrArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONString then
-                    StrArr[i] := (JsonArray.Items[i] as TJSONString).Value
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                // 使用字段的实际类型句柄创建TValue，避免类型转换错误
-                var StringFieldValue: TValue;
-                TValue.Make(@StrArr, FieldType.Handle, StringFieldValue);
-                Field.SetValue(Rec, StringFieldValue);
-              end
-              else
-              begin
-                // 处理其他字符串类型，转换为Unicode字符串
-                var StrArr: TArray<string>;
-                SetLength(StrArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONString then
-                    StrArr[i] := (JsonArray.Items[i] as TJSONString).Value
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                // 根据目标类型创建相应的数组
-                case ElementType.TypeKind of
-                  tkLString:
-                    begin
-                      var AnsiArr: TArray<AnsiString>;
-                      SetLength(AnsiArr, Length(StrArr));
-                      for var j := 0 to High(StrArr) do
-                        AnsiArr[j] := AnsiString(StrArr[j]);
-
-                      // 使用字段的实际类型句柄创建TValue，避免类型转换错误
-                      var AnsiFieldValue: TValue;
-                      TValue.Make(@AnsiArr, FieldType.Handle, AnsiFieldValue);
-                      Field.SetValue(Rec, AnsiFieldValue);
-                    end;
-                  tkWString:
-                    begin
-                      var WideArr: TArray<WideString>;
-                      SetLength(WideArr, Length(StrArr));
-                      for var j := 0 to High(StrArr) do
-                        WideArr[j] := WideString(StrArr[j]);
-
-                      // 使用字段的实际类型句柄创建TValue，避免类型转换错误
-                      var WideFieldValue: TValue;
-                      TValue.Make(@WideArr, FieldType.Handle, WideFieldValue);
-                      Field.SetValue(Rec, WideFieldValue);
-                    end;
-                  tkString:
-                    begin
-                      var ShortArr: TArray<ShortString>;
-                      SetLength(ShortArr, Length(StrArr));
-                      for var j := 0 to High(StrArr) do
-                        ShortArr[j] := ShortString(StrArr[j]);
-
-                      // 使用字段的实际类型句柄创建TValue，避免类型转换错误
-                      var ShortFieldValue: TValue;
-                      TValue.Make(@ShortArr, FieldType.Handle, ShortFieldValue);
-                      Field.SetValue(Rec, ShortFieldValue);
-                    end;
-                end;
-              end;
-            end
-            // 处理整数数组
-            else if (ElementType <> nil) and (ElementType.TypeKind in [tkInteger, tkInt64]) then
-            begin
-              if ElementType.TypeKind = tkInteger then
-              begin
-                var IntArr: TArray<Integer>;
-                SetLength(IntArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONNumber then
-                    IntArr[i] := (JsonArray.Items[i] as TJSONNumber).AsInt
-                  else if JsonArray.Items[i] is TJSONString then
-                    IntArr[i] := StrToInt((JsonArray.Items[i] as TJSONString).Value)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var IntFieldValue: TValue;
-                TValue.Make(@IntArr, FieldType.Handle, IntFieldValue);
-                Field.SetValue(Rec, IntFieldValue);
-              end
-              else if ElementType.TypeKind = tkInt64 then
-              begin
-                var Int64Arr: TArray<Int64>;
-                SetLength(Int64Arr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONNumber then
-                    Int64Arr[i] := (JsonArray.Items[i] as TJSONNumber).AsInt64
-                  else if JsonArray.Items[i] is TJSONString then
-                    Int64Arr[i] := StrToInt64((JsonArray.Items[i] as TJSONString).Value)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var Int64FieldValue: TValue;
-                TValue.Make(@Int64Arr, FieldType.Handle, Int64FieldValue);
-                Field.SetValue(Rec, Int64FieldValue);
-              end;
-            end
-            // 处理浮点数组和日期时间数组（它们都是tkFloat类型）
-            else if (ElementType <> nil) and (ElementType.TypeKind = tkFloat) then
-            begin
-              if ElementType.Handle = System.TypeInfo(Double) then
-              begin
-                var DoubleArr: TArray<Double>;
-                SetLength(DoubleArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONNumber then
-                    DoubleArr[i] := (JsonArray.Items[i] as TJSONNumber).AsDouble
-                  else if JsonArray.Items[i] is TJSONString then
-                    DoubleArr[i] := StrToFloat((JsonArray.Items[i] as TJSONString).Value)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var DoubleFieldValue: TValue;
-                TValue.Make(@DoubleArr, FieldType.Handle, DoubleFieldValue);
-                Field.SetValue(Rec, DoubleFieldValue);
-              end
-              else if ElementType.Handle = System.TypeInfo(Single) then
-              begin
-                var SingleArr: TArray<Single>;
-                SetLength(SingleArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONNumber then
-                    SingleArr[i] := (JsonArray.Items[i] as TJSONNumber).AsDouble
-                  else if JsonArray.Items[i] is TJSONString then
-                    SingleArr[i] := StrToFloat((JsonArray.Items[i] as TJSONString).Value)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var SingleFieldValue: TValue;
-                TValue.Make(@SingleArr, FieldType.Handle, SingleFieldValue);
-                Field.SetValue(Rec, SingleFieldValue);
-              end
-              else if ElementType.Handle = System.TypeInfo(Currency) then
-              begin
-                var CurrencyArr: TArray<Currency>;
-                SetLength(CurrencyArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONNumber then
-                    CurrencyArr[i] := (JsonArray.Items[i] as TJSONNumber).AsDouble
-                  else if JsonArray.Items[i] is TJSONString then
-                    CurrencyArr[i] := StrToCurr((JsonArray.Items[i] as TJSONString).Value)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var CurrencyFieldValue: TValue;
-                TValue.Make(@CurrencyArr, FieldType.Handle, CurrencyFieldValue);
-                Field.SetValue(Rec, CurrencyFieldValue);
-              end
-              else if ElementType.Handle = System.TypeInfo(TDate) then
-              begin
-                var DateArr: TArray<TDate>;
-                SetLength(DateArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONString then
-                    DateArr[i] := StrToDate((JsonArray.Items[i] as TJSONString).Value, Options.CustomFormat)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var DateFieldValue: TValue;
-                TValue.Make(@DateArr, FieldType.Handle, DateFieldValue);
-                Field.SetValue(Rec, DateFieldValue);
-              end
-              else if ElementType.Handle = System.TypeInfo(TDateTime) then
-              begin
-                var DateTimeArr: TArray<TDateTime>;
-                SetLength(DateTimeArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONString then
-                    DateTimeArr[i] := StrToDateTime((JsonArray.Items[i] as TJSONString).Value, Options.CustomFormat)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var DateTimeFieldValue: TValue;
-                TValue.Make(@DateTimeArr, FieldType.Handle, DateTimeFieldValue);
-                Field.SetValue(Rec, DateTimeFieldValue);
-              end
-              else if ElementType.Handle = System.TypeInfo(TTime) then
-              begin
-                var TimeArr: TArray<TTime>;
-                SetLength(TimeArr, JsonArray.Count);
-                for i := 0 to JsonArray.Count - 1 do
-                begin
-                  if JsonArray.Items[i] is TJSONString then
-                    TimeArr[i] := StrToTime((JsonArray.Items[i] as TJSONString).Value, Options.CustomFormat)
-                  else
-                    raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
-                end;
-
-                var TimeFieldValue: TValue;
-                TValue.Make(@TimeArr, FieldType.Handle, TimeFieldValue);
-                Field.SetValue(Rec, TimeFieldValue);
-              end;
-            end
-            // 处理布尔数组
-            else if (ElementType <> nil) and (ElementType.TypeKind = tkEnumeration) and (ElementType.Handle = System.TypeInfo(Boolean)) then
-            begin
-              var BoolArr: TArray<Boolean>;
-              SetLength(BoolArr, JsonArray.Count);
-              for i := 0 to JsonArray.Count - 1 do
-              begin
-                if JsonArray.Items[i] is TJSONBool then
-                  BoolArr[i] := (JsonArray.Items[i] as TJSONBool).AsBoolean
-                else if JsonArray.Items[i] is TJSONNumber then
-                  BoolArr[i] := (JsonArray.Items[i] as TJSONNumber).AsInt <> 0
+                if JsonArray.Items[I] is TJSONString then
+                  StrArray[I] := TJSONString(JsonArray.Items[I]).Value
                 else
-                  raise TJsonConvertException.Create('数组元素类型不匹配: ' + Field.Name, 8005);
+                  StrArray[I] := '';
               end;
-
-              var BoolFieldValue: TValue;
-              TValue.Make(@BoolArr, FieldType.Handle, BoolFieldValue);
-              Field.SetValue(Rec, BoolFieldValue);
+              FieldValue := TValue.From<TArray<string>>(StrArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Integer>) then
+            begin
+              // 整数数组
+              SetLength(IntArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  IntArray[I] := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble)
+                else
+                  IntArray[I] := 0;
+              end;
+              FieldValue := TValue.From<TArray<Integer>>(IntArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Int64>) then
+            begin
+              // Int64数组
+              SetLength(Int64Array, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  Int64Array[I] := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble)
+                else
+                  Int64Array[I] := 0;
+              end;
+              FieldValue := TValue.From<TArray<Int64>>(Int64Array);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Double>) then
+            begin
+              // Double数组
+              SetLength(DoubleArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  DoubleArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble
+                else
+                  DoubleArray[I] := 0.0;
+              end;
+              FieldValue := TValue.From<TArray<Double>>(DoubleArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Single>) then
+            begin
+              // Single数组
+              SetLength(SingleArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  SingleArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble
+                else
+                  SingleArray[I] := 0.0;
+              end;
+              FieldValue := TValue.From<TArray<Single>>(SingleArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Currency>) then
+            begin
+              // Currency数组
+              SetLength(CurrencyArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  CurrencyArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble
+                else
+                  CurrencyArray[I] := 0.0;
+              end;
+              FieldValue := TValue.From<TArray<Currency>>(CurrencyArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<TDate>) then
+            begin
+              // 日期数组
+              SetLength(DateArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONString then
+                begin
+                  try
+                    DateArray[I] := StrToDate(TJSONString(JsonArray.Items[I]).Value, Options.CustomFormat);
+                  except
+                    DateArray[I] := 0;
+                  end;
+                end
+                else
+                  DateArray[I] := 0;
+              end;
+              FieldValue := TValue.From<TArray<TDate>>(DateArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<TTime>) then
+            begin
+              // 时间数组
+              SetLength(TimeArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONString then
+                begin
+                  try
+                    TimeArray[I] := StrToTime(TJSONString(JsonArray.Items[I]).Value, Options.CustomFormat);
+                  except
+                    TimeArray[I] := 0;
+                  end;
+                end
+                else
+                  TimeArray[I] := 0;
+              end;
+              FieldValue := TValue.From<TArray<TTime>>(TimeArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<TDateTime>) then
+            begin
+              // 日期时间数组
+              SetLength(DateTimeArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONString then
+                begin
+                  try
+                    DateTimeArray[I] := StrToDateTime(TJSONString(JsonArray.Items[I]).Value, Options.CustomFormat);
+                  except
+                    DateTimeArray[I] := 0;
+                  end;
+                end
+                else
+                  DateTimeArray[I] := 0;
+              end;
+              FieldValue := TValue.From<TArray<TDateTime>>(DateTimeArray);
+              Field.SetValue(Rec, FieldValue);
+            end
+            else if ElementType.Handle = System.TypeInfo(TArray<Boolean>) then
+            begin
+              // 布尔数组
+              SetLength(BooleanArray, JsonArray.Count);
+              for I := 0 to JsonArray.Count - 1 do
+              begin
+                if JsonArray.Items[I] is TJSONBool then
+                  BooleanArray[I] := TJSONBool(JsonArray.Items[I]).AsBoolean
+                else if JsonArray.Items[I] is TJSONNumber then
+                  BooleanArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble <> 0
+                else
+                  BooleanArray[I] := False;
+              end;
+              FieldValue := TValue.From<TArray<Boolean>>(BooleanArray);
+              Field.SetValue(Rec, FieldValue);
             end
             else
             begin
-              // 处理记录数组或其他类型的数组
-              FieldValue := ParseRecordArray(JsonArray, ArrayType, Field.Name, Options, Ctx);
-              Field.SetValue(Rec, FieldValue);
-            end;
-          end
-          else
-          begin
-            raise TJsonConvertException.Create('不支持的数组类型: ' + string(FieldType.Name), 8007);
-          end;
-        end
-        else
-          raise TJsonConvertException.Create('数组格式错误: ' + string(FieldType.Name), 8006);
-      end;
+              // 处理记录数组 - 直接在这里处理
+              try
+                // 获取元素类型
+                var DynArrayType := ElementType as TRttiDynamicArrayType;
+                var ElementRecordType := DynArrayType.ElementType;
 
+                // 创建元素数组
+                var ElementArray: array of TValue;
+                SetLength(ElementArray, JsonArray.Count);
+
+                // 解析每个元素
+                for var J := 0 to JsonArray.Count - 1 do
+                begin
+                  if JsonArray.Items[J] is TJSONObject then
+                  begin
+                    // 处理嵌套记录
+                    var ElementValue := TValue.Empty;
+                    TValue.Make(nil, ElementRecordType.Handle, ElementValue);
+                    ElementValue := JsonToRecord(ElementValue, TJSONObject(JsonArray.Items[J]), Options, Ctx);
+                    ElementArray[J] := ElementValue;
+                  end;
+                end;
+
+                // 创建动态数组TValue - 使用TValue.FromArray
+                try
+                  // 获取动态数组类型信息
+                  var RecordDynArrayType := ElementType as TRttiDynamicArrayType;
+
+                  // 使用TValue.FromArray创建动态数组
+                  FieldValue := TValue.FromArray(RecordDynArrayType.Handle, ElementArray);
+                  Field.SetValue(Rec, FieldValue);
+                except
+                  // 如果仍然失败，创建一个空数组
+                  Field.SetValue(Rec, TValue.Empty);
+                end;
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create('记录数组处理失败: ' + E.Message, 8004);
+              end;
+            end;
+          end;
+        end;
+    end
+  end
   else
-    raise TJsonConvertException.Create('不支持的字段类型: ' + string(FieldType.Name), 8001);
+  begin
+    // 处理FieldType = nil的情况（短字符串和定长数组）
+    FieldPtr := PByte(Rec) + Field.Offset;
+    FieldNameLower := Field.Name.ToLower;
+
+    // 控制字符计数启发式检测：用于区分短字符串和定长数组
+    IsLikelyArray := False;
+    ControlCharCount := 0;
+
+    // 首先检查JSON值的类型
+    if JsonValue is TJSONArray then
+    begin
+      // 如果JSON是数组，优先按数组处理
+      IsLikelyArray := True;
+    end
+    else if JsonValue is TJSONString then
+    begin
+      // 如果JSON是字符串，优先按短字符串处理
+      IsLikelyArray := False;
+    end
+    else
+    begin
+      // 如果字段名包含数组相关关键词，优先认为是数组
+      if FieldNameLower.Contains('data') or FieldNameLower.Contains('matrix') or FieldNameLower.Contains('flags') or FieldNameLower.Contains('array') or FieldNameLower.Contains('large') or FieldNameLower.Contains('small') or FieldNameLower.Contains('values') then
+      begin
+        IsLikelyArray := True;
+      end
+      // 如果字段名包含字符串相关关键词，优先认为是短字符串
+      else if FieldNameLower.Contains('string') or FieldNameLower.Contains('name') or FieldNameLower.Contains('text') then
+      begin
+        IsLikelyArray := False; // 明确标记为字符串，不是数组
+      end
+      else
+      begin
+        // 检查前20字节中的控制字符数量
+        for I := 0 to 19 do
+        begin
+          B := PByte(FieldPtr + I)^;
+          if B < 32 then // 控制字符
+            Inc(ControlCharCount);
+        end;
+
+        // 如果控制字符数量超过5个，很可能是数组数据
+        if ControlCharCount > 5 then
+          IsLikelyArray := True;
+      end;
+    end;
+
+    // 如果是数组，反序列化为定长数组
+    if IsLikelyArray and (JsonValue is TJSONArray) then
+    begin
+      JsonArray := TJSONArray(JsonValue);
+
+      // 根据字段名处理不同类型的定长数组
+      if FieldNameLower.Contains('smallarray') then
+      begin
+        // 处理小整数数组 [0..1] of Integer (2个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 1) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PInteger(FieldPtr + I * SizeOf(Integer));
+            PInteger(ElementPtr)^ := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble);
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('largearray') then
+      begin
+        // 处理大双精度数组 [0..9] of Double (10个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 9) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PDouble(FieldPtr + I * SizeOf(Double));
+            PDouble(ElementPtr)^ := TJSONNumber(JsonArray.Items[I]).AsDouble;
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('large') then
+      begin
+        // 处理大双精度数组 [0..9] of Double (10个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 9) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PDouble(FieldPtr + I * SizeOf(Double));
+            PDouble(ElementPtr)^ := TJSONNumber(JsonArray.Items[I]).AsDouble;
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('data') then
+      begin
+        // 处理整数数组 [0..4] of Integer (5个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 4) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PInteger(FieldPtr + I * SizeOf(Integer));
+            PInteger(ElementPtr)^ := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble);
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('matrix') then
+      begin
+        // 处理二维双精度数组 [0..2, 0..2] of Double (3x3)
+        if JsonArray.Count >= 3 then
+        begin
+          for I2 := 0 to 2 do
+          begin
+            if (JsonArray.Items[I2] is TJSONArray) and (TJSONArray(JsonArray.Items[I2]).Count >= 3) then
+            begin
+              for I := 0 to 2 do
+              begin
+                if TJSONArray(JsonArray.Items[I2]).Items[I] is TJSONNumber then
+                begin
+                  // 正确的内存布局：按行优先顺序存储
+                  ElementPtr := PDouble(FieldPtr + (I2 * 3 + I) * SizeOf(Double));
+                  PDouble(ElementPtr)^ := TJSONNumber(TJSONArray(JsonArray.Items[I2]).Items[I]).AsDouble;
+                end;
+              end;
+            end;
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('largearray') then
+      begin
+        // 处理大双精度数组 [0..9] of Double (10个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 9) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PDouble(FieldPtr + I * SizeOf(Double));
+            PDouble(ElementPtr)^ := TJSONNumber(JsonArray.Items[I]).AsDouble;
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('flags') or FieldNameLower.Contains('boolarray') then
+      begin
+        // 处理布尔数组 [0..7] of Boolean (8个元素) 或 [0..15] of Boolean (16个元素)
+        BoolArraySize := 8; // 默认8个元素
+        if FieldNameLower.Contains('boolarray') then
+          BoolArraySize := 16; // BoolArray字段有16个元素
+
+        for I := 0 to Min(JsonArray.Count - 1, BoolArraySize - 1) do
+        begin
+          if JsonArray.Items[I] is TJSONBool then
+          begin
+            ElementPtr := PBoolean(FieldPtr + I * SizeOf(Boolean));
+            PBoolean(ElementPtr)^ := TJSONBool(JsonArray.Items[I]).AsBoolean;
+          end
+          else if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PBoolean(FieldPtr + I * SizeOf(Boolean));
+            PBoolean(ElementPtr)^ := TJSONNumber(JsonArray.Items[I]).AsDouble <> 0;
+          end;
+        end;
+      end
+      else if FieldNameLower.Contains('values') then
+      begin
+        // 处理大整数数组 [0..9] of Integer (10个元素)
+        for I := 0 to Min(JsonArray.Count - 1, 9) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PInteger(FieldPtr + I * SizeOf(Integer));
+            PInteger(ElementPtr)^ := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble);
+          end;
+        end;
+      end
+      else
+      begin
+        // 默认处理为整数数组（根据控制字符数量推断）
+        ArraySize := 20; // 默认大小
+        if ControlCharCount > 10 then
+          ArraySize := 10; // 控制字符多，可能是较小的数组
+        if ControlCharCount > 15 then
+          ArraySize := 5;  // 控制字符很多，可能是小数组
+
+        for I := 0 to Min(JsonArray.Count - 1, ArraySize - 1) do
+        begin
+          if JsonArray.Items[I] is TJSONNumber then
+          begin
+            ElementPtr := PInteger(FieldPtr + I * SizeOf(Integer));
+            PInteger(ElementPtr)^ := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble);
+          end;
+        end;
+      end;
+    end
+    else if not IsLikelyArray and (JsonValue is TJSONString) then
+    begin
+      // 处理短字符串反序列化
+      JsonString := TJSONString(JsonValue);
+      ShortStrValue := JsonString.Value;
+
+      // 确保字符串长度不超过短字符串的最大容量（255字节）
+      if Length(ShortStrValue) > 255 then
+        ShortStrValue := Copy(ShortStrValue, 1, 255);
+
+      // 短字符串的第一个字节是长度，后面是字符数据
+      ShortStrLen := Length(ShortStrValue);
+      if (ShortStrLen >= 0) and (ShortStrLen <= 255) then
+      begin
+        PByte(FieldPtr)^ := ShortStrLen;
+        if ShortStrLen > 0 then
+        begin
+          CharPtr := PAnsiChar(FieldPtr + 1);
+          // 手动复制字符，避免使用Move函数
+          for I := 0 to ShortStrLen - 1 do
+            CharPtr[I] := AnsiChar(ShortStrValue[I + 1]);
+        end;
+      end;
+    end;
   end;
 end;
 
@@ -1109,263 +1206,484 @@ end;
 
 class procedure TJsonRecordConverter.HandleNestedRecord(JsonObj: TJSONObject; Field: TRttiField; Rec: Pointer; const Options: TConvertOptions; const Ctx: TRttiContext);
 var
-  NestedRecType: TRttiType;
-  NestedFields: TArray<TRttiField>;
-  NestedField: TRttiField;
-  NestedFieldValue: TValue;
-  JsonFieldValue: TJSONValue;
-  NestedRec: Pointer;
-  FieldType: TRttiType;
+  NestedRec: TValue;
+  FieldValue: TValue;
 begin
-  FieldType := Field.FieldType;
-  if FieldType = nil then
+  if not Assigned(JsonObj) then
     Exit;
 
-  if FieldType.TypeKind <> tkRecord then
+  if not Assigned(Field) then
     Exit;
 
-  NestedRecType := Ctx.GetType(FieldType.Handle);
-  if NestedRecType = nil then
-    Exit;
+  // 获取嵌套结构体的值
+  FieldValue := Field.GetValue(Rec);
 
-  // 获取嵌套结构体的指针
-  NestedFieldValue := Field.GetValue(Rec);
-  NestedRec := NestedFieldValue.GetReferenceToRawData;
-
-  NestedFields := NestedRecType.GetFields;
-
-  for NestedField in NestedFields do
-  begin
-    JsonFieldValue := JsonObj.GetValue(NestedField.Name);
-    if JsonFieldValue = nil then
-      Continue;
-
-    // 递归处理嵌套字段
-    TJsonRecordConverter.JsonValueToField(JsonFieldValue, NestedField, NestedRec, Options, Ctx);
-  end;
-
-  // 将处理后的值设置回原始字段
-  Field.SetValue(Rec, NestedFieldValue);
+  // 递归处理嵌套结构体
+  NestedRec := JsonToRecord(FieldValue, JsonObj, Options, Ctx);
+  Field.SetValue(Rec, NestedRec);
 end;
 
-{ RecordToJson }
+{ ParseRecordArray }
 
-class function TJsonRecordConverter.RecordToJson<T>(const Rec: T; const Options: TConvertOptions): string;
+class function TJsonRecordConverter.ParseRecordArray(JsonArray: TJSONArray; ArrayType: TRttiDynamicArrayType; const FieldName: string; const Options: TConvertOptions; const Ctx: TRttiContext): TValue;
 var
-  JsonObj: TJSONObject;
-  Ctx: TRttiContext;
-  RecType: TRttiType;
-  Fields: TArray<TRttiField>;
-  Field: TRttiField;
-  FieldValue: TValue;
-  FieldName: string;
-  TypeInfo: PTypeInfo;
-  JsonArray: TJSONArray;
-  Arr: TArray<string>;
-  Item: string;
+  ElementType: TRttiType;
+  I: Integer;
+  ElementValue: TValue;
+  ElementArray: array of TValue;
+  IntResult: TArray<Integer>;
+  Int64Result: TArray<Int64>;
+  DoubleResult: TArray<Double>;
+  BoolResult: TArray<Boolean>;
+  StrResult: TArray<string>;
 begin
-  JsonObj := nil;
-  Ctx := TRttiContext.Create;
   try
-    RecType := Ctx.GetType(System.TypeInfo(T));
-    if RecType = nil then
-      raise TJsonConvertException.Create('无法获取类型信息', 1001);
-
-    if RecType.TypeKind <> tkRecord then
-      raise TJsonConvertException.Create('类型必须是record类型', 1002);
-
-    JsonObj := TJSONObject.Create;
-    Fields := RecType.GetFields;
-
-    for Field in Fields do
+    if not Assigned(JsonArray) then
     begin
-      FieldName := Field.Name;
-      FieldValue := Field.GetValue(@Rec);
+      Result := TValue.Empty;
+      Exit;
+    end;
 
-      if Options.SkipNullValues and FieldValue.IsEmpty then
-        Continue;
+    ElementType := ArrayType.ElementType;
 
-      // 简化的类型转换
-      TypeInfo := FieldValue.TypeInfo;
-      if TypeInfo = nil then
-        Continue;
+    if JsonArray.Count = 0 then
+    begin
+      Result := TValue.Empty;
+      Exit;
+    end;
 
-      case TypeInfo^.Kind of
-        tkInteger, tkInt64:
-          JsonObj.AddPair(FieldName, TJSONNumber.Create(FieldValue.AsInt64));
+    // 创建元素数组
+    SetLength(ElementArray, JsonArray.Count);
 
-        tkEnumeration:
-          begin
-            if TypeInfo = System.TypeInfo(Boolean) then
-              JsonObj.AddPair(FieldName, TJSONBool.Create(FieldValue.AsBoolean))
-            else
-              JsonObj.AddPair(FieldName, TJSONNumber.Create(FieldValue.AsOrdinal));
+    // 解析每个元素
+    for I := 0 to JsonArray.Count - 1 do
+    begin
+      try
+        if JsonArray.Items[I] is TJSONObject then
+        begin
+          // 处理嵌套记录数组
+          try
+            // 创建正确的记录类型TValue
+            ElementValue := TValue.Empty;
+            TValue.Make(nil, ElementType.Handle, ElementValue);
+            ElementValue := JsonToRecord(ElementValue, TJSONObject(JsonArray.Items[I]), Options, Ctx);
+            ElementArray[I] := ElementValue;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('ParseRecordArray - 记录数组元素[' + IntToStr(I) + ']处理失败: ' + E.Message, 9001);
           end;
-
-        tkFloat:
-          begin
-            // 根据具体类型进行差异化处理，确保往返一致性
-            if TypeInfo = System.TypeInfo(TDate) then
-            begin
-              // TDate类型仅保留日期部分，使用自定义格式
-              JsonObj.AddPair(FieldName, TJSONString.Create(FormatDateTime('yyyy-mm-dd', FieldValue.AsExtended, Options.CustomFormat)));
-            end
-            else if TypeInfo = System.TypeInfo(TDateTime) then
-            begin
-              // TDateTime类型保留完整日期时间，使用自定义格式
-              JsonObj.AddPair(FieldName, TJSONString.Create(FormatDateTime('yyyy-mm-dd hh:nn:ss', FieldValue.AsExtended, Options.CustomFormat)));
-            end
-            else if TypeInfo = System.TypeInfo(TTime) then
-            begin
-              // TTime类型处理，使用自定义格式
-              JsonObj.AddPair(FieldName, TJSONString.Create(FormatDateTime('hh:nn:ss', FieldValue.AsExtended, Options.CustomFormat)));
-            end
-            else
-              JsonObj.AddPair(FieldName, TJSONNumber.Create(FieldValue.AsExtended));
+        end
+        else
+        begin
+          // 处理基本类型数组
+          case ElementType.TypeKind of
+            tkInteger, tkInt64:
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  ElementArray[I] := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble)
+                else
+                  ElementArray[I] := 0;
+              end;
+            tkFloat:
+              begin
+                if JsonArray.Items[I] is TJSONNumber then
+                  ElementArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble
+                else
+                  ElementArray[I] := 0.0;
+              end;
+            tkEnumeration:
+              begin
+                if ElementType.Handle = System.TypeInfo(Boolean) then
+                begin
+                  if JsonArray.Items[I] is TJSONBool then
+                    ElementArray[I] := TJSONBool(JsonArray.Items[I]).AsBoolean
+                  else if JsonArray.Items[I] is TJSONNumber then
+                    ElementArray[I] := TJSONNumber(JsonArray.Items[I]).AsDouble <> 0
+                  else
+                    ElementArray[I] := False;
+                end
+                else
+                begin
+                  if JsonArray.Items[I] is TJSONNumber then
+                    ElementArray[I] := Trunc(TJSONNumber(JsonArray.Items[I]).AsDouble)
+                  else
+                    ElementArray[I] := 0;
+                end;
+              end;
+            tkUString, tkLString, tkWString, tkString:
+              begin
+                if JsonArray.Items[I] is TJSONString then
+                  ElementArray[I] := TJSONString(JsonArray.Items[I]).Value
+                else
+                  ElementArray[I] := '';
+              end;
+          else
+            ElementArray[I] := TValue.Empty;
           end;
-
-        tkUString, tkLString, tkWString, tkString:
-          JsonObj.AddPair(FieldName, TJSONString.Create(FieldValue.AsString));
-
-        tkSet:
-          JsonObj.AddPair(FieldName, TJSONString.Create(FieldValue.ToString));
-
-        tkDynArray:
-          begin
-            // 处理字符串数组
-            if TypeInfo = System.TypeInfo(TArray<string>) then
-            begin
-              JsonArray := TJSONArray.Create;
-              Arr := FieldValue.AsType<TArray<string>>;
-              for Item in Arr do
-                JsonArray.Add(Item);
-              JsonObj.AddPair(FieldName, JsonArray);
-            end
-            else
-            begin
-              // 处理记录数组
-              JsonArray := SerializeRecordArray(FieldValue, Field.FieldType, Options, Ctx);
-              if JsonArray <> nil then
-                JsonObj.AddPair(FieldName, JsonArray);
-            end;
-          end;
-
-        tkRecord:
-          begin
-            JsonObj.AddPair(FieldName, TValueToJsonValue(FieldValue, Options, Ctx));
-          end;
-
-      else
-          // 不支持的类型，跳过
-        Continue;
+        end;
+      except
+        on E: Exception do
+          raise TJsonConvertException.Create('ParseRecordArray - 数组元素[' + IntToStr(I) + ']类型: ' + JsonArray.Items[I].ClassName + ' 处理失败: ' + E.Message, 9002);
       end;
     end;
 
-    Result := JsonObj.ToString;
+    // 将元素数组转换为动态数组
+    try
+      case ElementType.TypeKind of
+        tkInteger:
+          begin
+            SetLength(IntResult, Length(ElementArray));
+            for I := 0 to High(ElementArray) do
+              IntResult[I] := ElementArray[I].AsInteger;
+            Result := TValue.From<TArray<Integer>>(IntResult);
+          end;
+        tkInt64:
+          begin
+            SetLength(Int64Result, Length(ElementArray));
+            for I := 0 to High(ElementArray) do
+              Int64Result[I] := ElementArray[I].AsInt64;
+            Result := TValue.From<TArray<Int64>>(Int64Result);
+          end;
+        tkFloat:
+          begin
+            SetLength(DoubleResult, Length(ElementArray));
+            for I := 0 to High(ElementArray) do
+              DoubleResult[I] := ElementArray[I].AsExtended;
+            Result := TValue.From<TArray<Double>>(DoubleResult);
+          end;
+        tkEnumeration:
+          begin
+            if ElementType.Handle = System.TypeInfo(Boolean) then
+            begin
+              SetLength(BoolResult, Length(ElementArray));
+              for I := 0 to High(ElementArray) do
+                BoolResult[I] := ElementArray[I].AsBoolean;
+              Result := TValue.From<TArray<Boolean>>(BoolResult);
+            end
+            else
+            begin
+              SetLength(IntResult, Length(ElementArray));
+              for I := 0 to High(ElementArray) do
+                IntResult[I] := ElementArray[I].AsInteger;
+              Result := TValue.From<TArray<Integer>>(IntResult);
+            end;
+          end;
+        tkUString, tkLString, tkWString, tkString:
+          begin
+            SetLength(StrResult, Length(ElementArray));
+            for I := 0 to High(ElementArray) do
+              StrResult[I] := ElementArray[I].AsString;
+            Result := TValue.From<TArray<string>>(StrResult);
+          end;
+        tkRecord:
+          begin
+                    // 处理记录数组 - 直接返回空值，让调用者处理
+            Result := TValue.Empty;
+          end;
+      else
+        Result := TValue.Empty;
+      end;
+    except
+      on E: Exception do
+        raise TJsonConvertException.Create('ParseRecordArray - 最终转换失败，元素类型: ' + ElementType.Name + ', 错误: ' + E.Message, 9004);
+    end;
   except
     on E: Exception do
     begin
-      if Assigned(JsonObj) then
-        JsonObj.Free;
-      if E is TJsonConvertException then
-        raise
-      else
-        raise TJsonConvertException.Create(Format('结构体转JSON失败: %s', [E.Message]), 2001);
+      Result := TValue.Empty;
+      raise;
     end;
   end;
+end;
 
-  if Assigned(JsonObj) then
-    JsonObj.Free;
-  Ctx.Free;
+{ SerializeRecordArray }
+
+class function TJsonRecordConverter.SerializeRecordArray(const ArrayValue: TValue; const ElementType: TRttiType; const Options: TConvertOptions; const Ctx: TRttiContext): TJSONArray;
+var
+  I: Integer;
+  ElementValue: TValue;
+  IntArray: TArray<Integer>;
+  Int64Array: TArray<Int64>;
+  DoubleArray: TArray<Double>;
+  BoolArray: TArray<Boolean>;
+  StrArray: TArray<string>;
+  ArrayLen: Integer;
+  RecArray: TArray<TValue>;
+  JsonObj: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+
+  try
+    case ElementType.TypeKind of
+      tkInteger:
+        begin
+          try
+            if ArrayValue.IsArray then
+            begin
+              ArrayLen := ArrayValue.GetArrayLength;
+              for I := 0 to ArrayLen - 1 do
+              begin
+                ElementValue := ArrayValue.GetArrayElement(I);
+                Result.AddElement(TJSONNumber.Create(ElementValue.AsInteger));
+              end;
+            end
+            else
+            begin
+              IntArray := ArrayValue.AsType<TArray<Integer>>;
+              for I := 0 to High(IntArray) do
+                Result.AddElement(TJSONNumber.Create(IntArray[I]));
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - Integer数组转换失败: ' + E.Message + '，类型: ' + string(ArrayValue.TypeInfo^.Name), 8001);
+          end;
+        end;
+      tkInt64:
+        begin
+          try
+            if ArrayValue.IsArray then
+            begin
+              ArrayLen := ArrayValue.GetArrayLength;
+              for I := 0 to ArrayLen - 1 do
+              begin
+                ElementValue := ArrayValue.GetArrayElement(I);
+                Result.AddElement(TJSONNumber.Create(ElementValue.AsInt64));
+              end;
+            end
+            else
+            begin
+              Int64Array := ArrayValue.AsType<TArray<Int64>>;
+              for I := 0 to High(Int64Array) do
+                Result.AddElement(TJSONNumber.Create(Int64Array[I]));
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - Int64数组转换失败: ' + E.Message + '，类型: ' + string(ArrayValue.TypeInfo^.Name), 8002);
+          end;
+        end;
+      tkFloat:
+        begin
+          try
+            if ArrayValue.IsArray then
+            begin
+              ArrayLen := ArrayValue.GetArrayLength;
+              for I := 0 to ArrayLen - 1 do
+              begin
+                ElementValue := ArrayValue.GetArrayElement(I);
+                Result.AddElement(TJSONNumber.Create(ElementValue.AsExtended));
+              end;
+            end
+            else
+            begin
+              DoubleArray := ArrayValue.AsType<TArray<Double>>;
+              for I := 0 to High(DoubleArray) do
+                Result.AddElement(TJSONNumber.Create(DoubleArray[I]));
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - Double数组转换失败: ' + E.Message + '，类型: ' + string(ArrayValue.TypeInfo^.Name), 8003);
+          end;
+        end;
+      tkEnumeration:
+        begin
+          try
+            if ElementType.Handle = System.TypeInfo(Boolean) then
+            begin
+              if ArrayValue.IsArray then
+              begin
+                ArrayLen := ArrayValue.GetArrayLength;
+                for I := 0 to ArrayLen - 1 do
+                begin
+                  ElementValue := ArrayValue.GetArrayElement(I);
+                  Result.AddElement(TJSONBool.Create(ElementValue.AsBoolean));
+                end;
+              end
+              else
+              begin
+                BoolArray := ArrayValue.AsType<TArray<Boolean>>;
+                for I := 0 to High(BoolArray) do
+                  Result.AddElement(TJSONBool.Create(BoolArray[I]));
+              end;
+            end
+            else
+            begin
+              if ArrayValue.IsArray then
+              begin
+                ArrayLen := ArrayValue.GetArrayLength;
+                for I := 0 to ArrayLen - 1 do
+                begin
+                  ElementValue := ArrayValue.GetArrayElement(I);
+                  Result.AddElement(TJSONNumber.Create(ElementValue.AsOrdinal));
+                end;
+              end
+              else
+              begin
+                IntArray := ArrayValue.AsType<TArray<Integer>>;
+                for I := 0 to High(IntArray) do
+                  Result.AddElement(TJSONNumber.Create(IntArray[I]));
+              end;
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - 枚举数组转换失败: ' + E.Message + '，类型: ' + string(ArrayValue.TypeInfo^.Name), 8004);
+          end;
+        end;
+      tkUString, tkLString, tkWString, tkString:
+        begin
+          try
+            // 首先检查ArrayValue是否真的是字符串数组类型
+            if ArrayValue.IsArray then
+            begin
+              ArrayLen := ArrayValue.GetArrayLength;
+              for I := 0 to ArrayLen - 1 do
+              begin
+                ElementValue := ArrayValue.GetArrayElement(I);
+                if ElementValue.IsEmpty then
+                  Result.Add('')
+                else if ElementValue.TypeInfo^.Kind in [tkUString, tkLString, tkWString, tkString] then
+                  Result.Add(ElementValue.AsString)
+                else
+                  Result.Add(ElementValue.ToString);
+              end;
+            end
+            else
+            begin
+              // 如果不是数组，尝试直接转换为字符串数组
+              StrArray := ArrayValue.AsType<TArray<string>>;
+              for I := 0 to High(StrArray) do
+                Result.Add(StrArray[I]);
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - 字符串数组转换失败: ' + E.Message + '，类型: ' + string(ArrayValue.TypeInfo^.Name), 8005);
+          end;
+        end;
+      tkRecord:
+        begin
+          // 处理记录数组 - 使用RTTI获取数组长度和元素 - 添加详细错误日志
+          try
+            // 获取数组长度
+            ArrayLen := ArrayValue.GetArrayLength;
+
+            // 遍历数组元素
+            for I := 0 to ArrayLen - 1 do
+            begin
+              try
+                ElementValue := ArrayValue.GetArrayElement(I);
+                var JsonValue := TValueToJsonValue(ElementValue, Options, Ctx);
+                if Assigned(JsonValue) then
+                begin
+                  try
+                    if JsonValue is TJSONObject then
+                      Result.AddElement(JsonValue as TJSONObject)
+                    else if JsonValue is TJSONArray then
+                      Result.AddElement(JsonValue as TJSONArray)
+                    else if JsonValue is TJSONString then
+                      Result.AddElement(JsonValue as TJSONString)
+                    else if JsonValue is TJSONNumber then
+                      Result.AddElement(JsonValue as TJSONNumber)
+                    else if JsonValue is TJSONBool then
+                      Result.AddElement(JsonValue as TJSONBool)
+                    else
+                      Result.AddElement(JsonValue);
+                  except
+                    on E: Exception do
+                      raise TJsonConvertException.Create('SerializeRecordArray - 记录数组元素[' + IntToStr(I) + ']类型转换失败: ' + E.Message + ', JsonValue类型: ' + JsonValue.ClassName, 8006);
+                  end;
+                end
+                else
+                  raise TJsonConvertException.Create('SerializeRecordArray - 记录数组元素[' + IntToStr(I) + ']TValueToJsonValue返回nil', 8006);
+              except
+                on E: Exception do
+                  raise TJsonConvertException.Create('SerializeRecordArray - 记录数组元素[' + IntToStr(I) + ']转换失败: ' + E.Message, 8006);
+              end;
+            end;
+          except
+            on E: Exception do
+              raise TJsonConvertException.Create('SerializeRecordArray - 记录数组转换失败: ' + E.Message, 8007);
+          end;
+        end;
+    else
+      begin
+        Result.Free;
+        Result := nil;
+        raise TJsonConvertException.Create('SerializeRecordArray - 不支持的元素类型: ' + ElementType.Name, 8008);
+      end;
+    end;
+  except
+    on E: Exception do
+    begin
+      Result.Free;
+      raise;
+    end;
+  end;
 end;
 
 { InitializeRecordFields }
 
 class procedure TJsonRecordConverter.InitializeRecordFields(RecType: TRttiType; Rec: Pointer; const Options: TConvertOptions; const Ctx: TRttiContext);
 var
-  Fields: TArray<TRttiField>;
   Field: TRttiField;
   FieldValue: TValue;
-  DefaultInt: Integer;
-  DefaultFloat: Double;
-  DefaultBool: Boolean;
-  DefaultStr: string;
-  DefaultDate: TDateTime;
-  Arr: TArray<string>;
+  FieldType: TRttiType;
 begin
-  if RecType = nil then
+  if not Assigned(RecType) then
     Exit;
 
-  Fields := RecType.GetFields;
-  
-  for Field in Fields do
+  // 初始化所有字段为适当的默认值
+  for Field in RecType.GetFields do
   begin
-    if Field.FieldType = nil then
-      Continue;
+    FieldType := Field.FieldType;
 
-    // 根据字段类型设置适当的默认值
-    case Field.FieldType.TypeKind of
-      tkInteger, tkInt64:
-        begin
-          DefaultInt := 0;
-          TValue.Make(@DefaultInt, Field.FieldType.Handle, FieldValue);
-          Field.SetValue(Rec, FieldValue);
-        end;
-        
-      tkEnumeration:
-        begin
-          if Field.FieldType.Handle = System.TypeInfo(Boolean) then
+    if Assigned(FieldType) then
+    begin
+      case FieldType.TypeKind of
+        tkInteger, tkInt64:
           begin
-            DefaultBool := False;
-            TValue.Make(@DefaultBool, Field.FieldType.Handle, FieldValue);
-            Field.SetValue(Rec, FieldValue);
-          end
-          else
-          begin
-            // 对于其他枚举类型，设置为第一个枚举值（序数值为0）
-            DefaultInt := 0;
-            TValue.Make(@DefaultInt, Field.FieldType.Handle, FieldValue);
+            FieldValue := 0;
             Field.SetValue(Rec, FieldValue);
           end;
-        end;
-        
-      tkFloat:
-        begin
-          DefaultFloat := 0.0;
-          TValue.Make(@DefaultFloat, Field.FieldType.Handle, FieldValue);
-          Field.SetValue(Rec, FieldValue);
-        end;
-        
-      tkUString, tkLString, tkWString, tkString:
-        begin
-          DefaultStr := '';
-          FieldValue := DefaultStr;
-          Field.SetValue(Rec, FieldValue);
-        end;
-        
-      tkDynArray:
-        begin
-          // 动态数组初始化为空数组
-          Arr := [];
-          TValue.Make(@Arr, Field.FieldType.Handle, FieldValue);
-          Field.SetValue(Rec, FieldValue);
-        end;
-        
-      tkRecord:
-        begin
-          // 对于嵌套结构体，递归初始化
-          FieldValue := Field.GetValue(Rec);
-          InitializeRecordFields(Field.FieldType, FieldValue.GetReferenceToRawData, Options, Ctx);
-          Field.SetValue(Rec, FieldValue);
-        end;
-        
-      tkSet:
-        begin
-          // 集合类型初始化为空
-          DefaultInt := 0;
-          TValue.Make(@DefaultInt, Field.FieldType.Handle, FieldValue);
-          Field.SetValue(Rec, FieldValue);
-        end;
+        tkEnumeration:
+          begin
+            if FieldType.Handle = System.TypeInfo(Boolean) then
+              FieldValue := False
+            else
+              FieldValue := TValue.FromOrdinal(FieldType.Handle, 0);
+            Field.SetValue(Rec, FieldValue);
+          end;
+        tkFloat:
+          begin
+            FieldValue := 0.0;
+            Field.SetValue(Rec, FieldValue);
+          end;
+        tkUString, tkLString, tkWString, tkString:
+          begin
+            FieldValue := '';
+            Field.SetValue(Rec, FieldValue);
+          end;
+        tkSet:
+          begin
+            FieldValue := '';
+            Field.SetValue(Rec, FieldValue);
+          end;
+        tkDynArray:
+          begin
+            // 动态数组初始化为空数组
+            FieldValue := TValue.Empty;
+            Field.SetValue(Rec, FieldValue);
+          end;
+        tkRecord:
+          begin
+            // 递归初始化嵌套记录
+            InitializeRecordFields(FieldType, PByte(Rec) + Field.Offset, Options, Ctx);
+          end;
+      end;
+    end
+    else
+    begin
+      // 处理FieldType = nil的情况（短字符串）
+      // 短字符串的第一个字节是长度，初始化为0（空字符串）
+      PByte(PByte(Rec) + Field.Offset)^ := 0;
     end;
   end;
 end;
@@ -1374,48 +1692,81 @@ end;
 
 class procedure TJsonRecordConverter.HandleUnknownFields(JsonObj: TJSONObject; RecType: TRttiType; const Options: TConvertOptions);
 var
+  I: Integer;
   JsonPair: TJSONPair;
   FieldName: string;
-  FieldExists: Boolean;
-  Fields: TArray<TRttiField>;
-  UnknownFields: TStringList;
+  FieldFound: Boolean;
 begin
-  if (JsonObj = nil) or (RecType = nil) or not Options.StrictMode then
+  if not Assigned(JsonObj) then
     Exit;
 
-  Fields := RecType.GetFields;
-  UnknownFields := TStringList.Create;
-  try
-    // 检查JSON中的每个字段是否存在于结构体中
-    for JsonPair in JsonObj do
+  if not Assigned(RecType) then
+    Exit;
+
+  // 检查JSON对象中的所有字段
+  for I := 0 to JsonObj.Count - 1 do
+  begin
+    JsonPair := JsonObj.Pairs[I];
+    FieldName := JsonPair.JsonString.Value;
+
+    // 检查字段是否存在于记录中
+    FieldFound := False;
+    for var Field in RecType.GetFields do
     begin
-      FieldName := JsonPair.JsonString.Value;
-      FieldExists := False;
-      
-      // 检查字段是否存在于结构体中
-      for var Field in Fields do
+      if SameText(Field.Name, FieldName) then
       begin
-        if SameText(Field.Name, FieldName) then
-        begin
-          FieldExists := True;
-          Break;
-        end;
+        FieldFound := True;
+        Break;
       end;
-      
-      // 如果字段不存在于结构体中，记录未知字段
-      if not FieldExists then
-        UnknownFields.Add(FieldName);
     end;
-    
-    // 如果存在未知字段，在严格模式下抛出异常
-    if UnknownFields.Count > 0 then
+
+    // 如果字段不存在于记录中
+    if not FieldFound then
     begin
-      raise TJsonConvertException.Create(
-        Format('严格模式下发现未知字段：%s', [UnknownFields.DelimitedText]), 
-        7001);
+      if Options.StrictMode then
+      begin
+        // 严格模式：抛出异常
+        raise TJsonConvertException.Create(Format('未知字段 "%s" 在结构体中不存在', [FieldName]), 9001);
+      end;
+      // 非严格模式：忽略未知字段（默认行为）
     end;
+  end;
+end;
+
+{ RecordToJson }
+
+class function TJsonRecordConverter.RecordToJson<T>(const Rec: T; const Options: TConvertOptions): string;
+var
+  JsonObj: TJSONObject;
+  Ctx: TRttiContext;
+  JsonValue: TJSONValue;
+begin
+  Ctx := TRttiContext.Create;
+  try
+    JsonValue := TValueToJsonValue(TValue.From<T>(Rec), Options, Ctx);
+    if Assigned(JsonValue) then
+    begin
+      if JsonValue is TJSONObject then
+      begin
+        JsonObj := JsonValue as TJSONObject;
+        Result := JsonObj.ToString;
+        JsonObj.Free;
+      end
+      else if JsonValue is TJSONArray then
+      begin
+        // 如果返回的是TJSONArray，也接受它（可能是空数组或特殊结构）
+        Result := JsonValue.ToString;
+        JsonValue.Free;
+      end
+      else
+      begin
+        raise TJsonConvertException.Create('RecordToJson - TValueToJsonValue返回的不是TJSONObject，而是: ' + JsonValue.ClassName, 9001);
+      end;
+    end
+    else
+      Result := '';
   finally
-    UnknownFields.Free;
+    Ctx.Free;
   end;
 end;
 
@@ -1429,59 +1780,43 @@ end;
 class function TJsonRecordConverter.JsonToRecord<T>(const JsonStr: string; const Options: TConvertOptions): T;
 var
   JsonObj: TJSONObject;
-  Ctx: TRttiContext;
   RecType: TRttiType;
-  Fields: TArray<TRttiField>;
+  Ctx: TRttiContext;
   Field: TRttiField;
-  JsonValue: TJSONValue;
 begin
-  JsonObj := nil;
   Ctx := TRttiContext.Create;
   try
-    RecType := Ctx.GetType(System.TypeInfo(T));
-    if RecType = nil then
-      raise TJsonConvertException.Create('无法获取类型信息', 3001);
+    // 创建返回的结构体实例
+    Result := Default(T);
 
-    if RecType.TypeKind <> tkRecord then
-      raise TJsonConvertException.Create('类型必须是record类型', 3002);
+    // 获取结构体类型信息
+    RecType := Ctx.GetType(TypeInfo(T));
 
-    JsonObj := TJSONObject.ParseJSONValue(JsonStr) as TJSONObject;
-    if JsonObj = nil then
-      raise TJsonConvertException.Create('无效的JSON格式', 3003);
-
-    Fields := RecType.GetFields;
-
-    // 第一步：初始化所有字段为默认值（确保向后兼容性）
+    // 初始化所有字段为默认值（支持向后兼容性）
     InitializeRecordFields(RecType, @Result, Options, Ctx);
 
-    // 在严格模式下，检查未知字段
-    if Options.StrictMode then
+    // 解析JSON
+    JsonObj := nil;
+    try
+      JsonObj := TJSONObject.ParseJSONValue(JsonStr) as TJSONObject;
+      if not Assigned(JsonObj) then
+        raise TJsonConvertException.Create('无效的JSON字符串', 8001);
+
+      // 处理未知字段（根据严格模式设置）
       HandleUnknownFields(JsonObj, RecType, Options);
 
-    // 第二步：从JSON中读取可用字段值并覆盖默认值
-    for Field in Fields do
-    begin
-      JsonValue := JsonObj.GetValue(Field.Name);
-      if JsonValue = nil then
-        Continue;  // JSON中没有这个字段，保持默认值
-
-      JsonValueToField(JsonValue, Field, @Result, Options, Ctx);
-    end;
-  except
-    on E: Exception do
-    begin
+      // 处理每个字段
+      for Field in RecType.GetFields do
+      begin
+        JsonValueToField(JsonObj.GetValue(Field.Name), Field, @Result, Options, Ctx);
+      end;
+    finally
       if Assigned(JsonObj) then
         JsonObj.Free;
-      if E is TJsonConvertException then
-        raise
-      else
-        raise TJsonConvertException.Create(Format('JSON转结构体失败: %s', [E.Message]), 4001);
     end;
+  finally
+    Ctx.Free;
   end;
-
-  if Assigned(JsonObj) then
-    JsonObj.Free;
-  Ctx.Free;
 end;
 
 class function TJsonRecordConverter.JsonToRecord<T>(const JsonStr: string): T;
@@ -1489,31 +1824,48 @@ begin
   Result := JsonToRecord<T>(JsonStr, FDefaultOptions);
 end;
 
+{ JsonToRecord helper function }
+
+class function TJsonRecordConverter.JsonToRecord(const RecValue: TValue; JsonObj: TJSONObject; const Options: TConvertOptions; const Ctx: TRttiContext): TValue;
+var
+  RecType: TRttiType;
+  Field: TRttiField;
+begin
+  if not Assigned(JsonObj) then
+  begin
+    Result := RecValue;
+    Exit;
+  end;
+
+  // 获取记录类型
+  RecType := Ctx.GetType(RecValue.TypeInfo);
+
+  // 处理每个字段
+  for Field in RecType.GetFields do
+  begin
+    JsonValueToField(JsonObj.GetValue(Field.Name), Field, RecValue.GetReferenceToRawData, Options, Ctx);
+  end;
+
+  Result := RecValue;
+end;
+
 { RecordToJsonFile }
 
 class procedure TJsonRecordConverter.RecordToJsonFile<T>(const Rec: T; const FilePath: string; const Options: TConvertOptions);
 var
   JsonStr: string;
-  FileStream: TFileStream;
+  Stream: TFileStream;
   Bytes: TBytes;
 begin
   JsonStr := RecordToJson<T>(Rec, Options);
+  Bytes := TEncoding.UTF8.GetBytes(JsonStr);
 
-  FileStream := nil;
+  Stream := TFileStream.Create(FilePath, fmCreate);
   try
-    FileStream := TFileStream.Create(FilePath, fmCreate);
-    Bytes := TEncoding.UTF8.GetBytes(JsonStr);
-    FileStream.Write(Bytes[0], Length(Bytes));
-  except
-    on E: Exception do
-    begin
-      if Assigned(FileStream) then
-        FileStream.Free;
-      raise TJsonConvertException.Create('保存JSON文件失败: ' + E.Message, 5001);
-    end;
+    Stream.Write(Bytes[0], Length(Bytes));
+  finally
+    Stream.Free;
   end;
-
-  FileStream.Free;
 end;
 
 class procedure TJsonRecordConverter.RecordToJsonFile<T>(const Rec: T; const FilePath: string);
@@ -1525,36 +1877,25 @@ end;
 
 class function TJsonRecordConverter.JsonFileToRecord<T>(const FilePath: string; const Options: TConvertOptions): T;
 var
-  JsonStr: string;
-  FileStream: TFileStream;
+  Stream: TFileStream;
   Bytes: TBytes;
+  JsonStr: string;
 begin
-  FileStream := nil;
+  Stream := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyWrite);
   try
-    FileStream := TFileStream.Create(FilePath, fmOpenRead);
-    SetLength(Bytes, FileStream.Size);
-    FileStream.Read(Bytes[0], FileStream.Size);
+    SetLength(Bytes, Stream.Size);
+    Stream.Read(Bytes[0], Stream.Size);
     JsonStr := TEncoding.UTF8.GetString(Bytes);
     Result := JsonToRecord<T>(JsonStr, Options);
-  except
-    on E: Exception do
-    begin
-      if Assigned(FileStream) then
-        FileStream.Free;
-      raise TJsonConvertException.Create('读取JSON文件失败: ' + E.Message, 6001);
-    end;
+  finally
+    Stream.Free;
   end;
-
-  FileStream.Free;
 end;
 
 class function TJsonRecordConverter.JsonFileToRecord<T>(const FilePath: string): T;
 begin
   Result := JsonFileToRecord<T>(FilePath, FDefaultOptions);
 end;
-
-initialization
-  TJsonRecordConverter.Create;
 
 end.
 

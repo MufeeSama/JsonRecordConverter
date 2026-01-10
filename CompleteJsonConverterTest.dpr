@@ -11,8 +11,49 @@ uses
 type
   // 基础枚举类型
   TEmployeeStatus = (esActive, esInactive, esOnLeave, esTerminated);
-
   TDepartment = (deptIT, deptHR, deptFinance, deptSales, deptMarketing);
+  TPriority = (prLow, prMedium, prHigh, prCritical);
+
+  // 董事会成员信息
+  TBoardMember = record
+    Name: string;
+    Position: string;
+    Since: TDate;
+    Email: string;
+  end;
+
+  // 紧急联系人信息
+  TEmergencyContact = record
+    Name: string;
+    Relationship: string;
+    Phone: string;
+  end;
+
+  // 财务数据
+  TFinancialData = record
+    AnnualRevenue: Currency;
+    MarketCap: Currency;
+    StockPrice: Double;
+    Currency: string;
+    FiscalYearEnd: TDate;
+  end;
+
+  // 功能特性
+  TFeature = record
+    FeatureName: string;
+    Enabled: Boolean;
+    Config: string;
+  end;
+
+  // 设置信息
+  TSettings = record
+    TimeZone: string;
+    Language: string;
+    Currency: string;
+    DateFormat: string;
+    TimeFormat: string;
+    Features: array of TFeature;
+  end;
 
   // 地址信息
   TAddress = record
@@ -33,6 +74,47 @@ type
     Website: string;
   end;
 
+  // 打包记录 - 短字符串测试
+  TShortStringRecord = packed record
+    PCBName: string[31];          // 短字符串
+    Description: string[50];      // 较长的短字符串
+    Code: string[10];             // 短短字符串
+    Active: Boolean;              // 布尔值
+    Version: Integer;             // 整数
+  end;
+
+  // 打包记录 - 定长数组测试
+  TFixedArrayRecord = packed record
+    ID: Integer;
+    Data: array[0..4] of Integer;           // 整数数组
+    Matrix: array[0..2, 0..2] of Double;     // 二维双精度数组
+    Flags: array[0..7] of Boolean;          // 布尔数组
+    Values: array[0..9] of Integer;         // 较大的整数数组
+    Name: string[20];                         // 短字符串
+  end;
+
+  // 打包记录 - 边界情况测试
+  TEdgeCasePackedRecord = packed record
+    SmallArray: array[0..1] of Integer;      // 小数组
+    LargeArray: array[0..9] of Double;        // 大数组
+    BoolArray: array[0..15] of Boolean;       // 大布尔数组
+    LongString: string[50];                  // 长字符串
+    Status: TEmployeeStatus;                    // 枚举
+    Priority: TPriority;                      // 另一个枚举
+  end;
+
+  // 复杂打包记录 - 综合测试
+  TComplexPackedRecord = packed record
+    Header: string[15];                        // 头部短字符串
+    Count: Integer;                              // 计数
+    Matrix: array[0..2, 0..2] of Double;       // 3x3矩阵
+    Flags: array[0..7] of Boolean;             // 8个布尔标志
+    Data: array[0..4] of Integer;               // 5个整数数据
+    Ratio: Double;                               // 比例
+    IsActive: Boolean;                          // 激活状态
+    Category: string[25];                       // 分类短字符串
+  end;
+
   // 员工基本信息
   TEmployee = record
     EmployeeID: Integer;
@@ -49,18 +131,20 @@ type
     ContactInfo: TContactInfo;
     Addresses: array of TAddress;
     Skills: array of string;
-    EmergencyContacts: array of record
-      Name: string;
-      Relationship: string;
-      Phone: string;
-    end;
-    // 新增数组类型测试字段
+    EmergencyContacts: array of TEmergencyContact;
+    // 各种数组类型测试
     PerformanceScores: array of Integer;        // 整数数组
     BonusHistory: array of Double;              // 浮点数组
     WorkDates: array of TDate;                  // 日期数组
     WorkTimes: array of TTime;                  // 时间数组
     AttendanceRecords: array of TDateTime;      // 日期时间数组
     TaskCompletions: array of Boolean;          // 布尔数组
+    PriorityLevels: array of TPriority;         // 枚举数组
+    // 打包记录测试
+    ShortStringData: TShortStringRecord;        // 短字符串打包记录
+    FixedArrayData: TFixedArrayRecord;           // 定长数组打包记录
+    EdgeCaseData: TEdgeCasePackedRecord;        // 边界情况打包记录
+    ComplexData: TComplexPackedRecord;          // 复杂打包记录
   end;
 
   // 部门信息
@@ -72,6 +156,9 @@ type
     EmployeeCount: Integer;
     Active: Boolean;
     CreatedDate: TDateTime;
+    // 打包记录测试
+    ShortStringInfo: TShortStringRecord;
+    FixedArrayMetrics: TFixedArrayRecord;
   end;
 
   // 公司信息
@@ -85,31 +172,14 @@ type
     Headquarters: TAddress;
     Departments: array of TDepartmentInfo;
     Employees: array of TEmployee;
-    BoardMembers: array of record
-      Name: string;
-      Position: string;
-      Since: TDate;
-      Email: string;
-    end;
-    FinancialData: record
-      AnnualRevenue: Currency;
-      MarketCap: Currency;
-      StockPrice: Double;
-      Currency: string;
-      FiscalYearEnd: TDate;
-    end;
-    Settings: record
-      TimeZone: string;
-      Language: string;
-      Currency: string;
-      DateFormat: string;
-      TimeFormat: string;
-      Features: array of record
-        FeatureName: string;
-        Enabled: Boolean;
-        Config: string;
-      end;
-    end;
+    BoardMembers: array of TBoardMember;
+    FinancialData: TFinancialData;
+    Settings: TSettings;
+    // 打包记录测试
+    CompanyShortStrings: TShortStringRecord;
+    CompanyFixedArrays: TFixedArrayRecord;
+    CompanyEdgeCases: TEdgeCasePackedRecord;
+    CompanyComplexData: TComplexPackedRecord;
   end;
 
   // 测试结果记录
@@ -123,6 +193,89 @@ type
 
 { 辅助函数 }
 
+function GenerateTestShortStringRecord: TShortStringRecord;
+begin
+  Result.PCBName := 'PCB_MAIN_CONTROLLER_V2.1';
+  Result.Description := 'This is a test PCB for main controller board';
+  Result.Code := 'CTRL001';
+  Result.Active := True;
+  Result.Version := 21;
+end;
+
+function GenerateTestFixedArrayRecord: TFixedArrayRecord;
+var
+  I, J: Integer;
+begin
+  Result.ID := 9999;
+  
+  // 初始化整数数组
+  for I := 0 to 4 do
+    Result.Data[I] := I * 10;
+  
+  // 初始化二维矩阵
+  for I := 0 to 2 do
+    for J := 0 to 2 do
+      Result.Matrix[I, J] := I * 3.0 + J;
+  
+  // 初始化布尔数组
+  for I := 0 to 7 do
+    Result.Flags[I] := (I mod 2 = 0);
+  
+  // 初始化大整数数组
+  for I := 0 to 9 do
+    Result.Values[I] := I * 100;
+  
+  Result.Name := 'TestArrayRecord';
+end;
+
+function GenerateTestEdgeCaseRecord: TEdgeCasePackedRecord;
+var
+  I: Integer;
+begin
+  // 小数组
+  for I := 0 to 1 do
+    Result.SmallArray[I] := I + 1;
+  
+  // 大数组
+  for I := 0 to 9 do
+    Result.LargeArray[I] := I * 1.5;
+  
+  // 大布尔数组
+  for I := 0 to 15 do
+    Result.BoolArray[I] := (I mod 3 = 0);
+  
+  // 长字符串
+  Result.LongString := 'This is a very long string for testing edge cases';
+  
+  Result.Status := esActive;
+  Result.Priority := prHigh;
+end;
+
+function GenerateTestComplexPackedRecord: TComplexPackedRecord;
+var
+  I, J: Integer;
+begin
+  Result.Header := 'COMPLEX_DATA';
+  Result.Count := 42;
+  
+  // 初始化3x3矩阵
+  for I := 0 to 2 do
+    for J := 0 to 2 do
+      Result.Matrix[I, J] := (I + 1) * (J + 1) * 0.5;
+  
+  // 初始化布尔标志
+  for I := 0 to 7 do
+    Result.Flags[I] := (I < 5);
+  
+  // 初始化数据数组
+  for I := 0 to 4 do
+    Result.Data[I] := I * 2;
+  
+  Result.Ratio := 3.14159;
+  Result.IsActive := True;
+  Result.Category := 'ComplexTestCategory';
+end;
+
 function GenerateTestCompany: TCompany;
 begin
   // 公司基本信息
@@ -131,6 +284,12 @@ begin
   Result.LegalName := '科技创新有限公司 (Tech Innovation Co., Ltd.)';
   Result.TaxID := '91110000123456789X';
   Result.FoundedDate := EncodeDate(2010, 3, 15);
+
+  // 打包记录测试数据
+  Result.CompanyShortStrings := GenerateTestShortStringRecord;
+  Result.CompanyFixedArrays := GenerateTestFixedArrayRecord;
+  Result.CompanyEdgeCases := GenerateTestEdgeCaseRecord;
+  Result.CompanyComplexData := GenerateTestComplexPackedRecord;
 
   // 联系方式
   Result.ContactInfo.Email := 'info@techinnovation.com';
@@ -158,6 +317,8 @@ begin
   Result.Departments[0].EmployeeCount := 25;
   Result.Departments[0].Active := True;
   Result.Departments[0].CreatedDate := EncodeDateTime(2010, 3, 15, 9, 0, 0, 0);
+  Result.Departments[0].ShortStringInfo := GenerateTestShortStringRecord;
+  Result.Departments[0].FixedArrayMetrics := GenerateTestFixedArrayRecord;
 
   // 人力资源部
   Result.Departments[1].DepartmentID := deptHR;
@@ -167,6 +328,8 @@ begin
   Result.Departments[1].EmployeeCount := 8;
   Result.Departments[1].Active := True;
   Result.Departments[1].CreatedDate := EncodeDateTime(2010, 4, 1, 9, 0, 0, 0);
+  Result.Departments[1].ShortStringInfo := GenerateTestShortStringRecord;
+  Result.Departments[1].FixedArrayMetrics := GenerateTestFixedArrayRecord;
 
   // 财务部
   Result.Departments[2].DepartmentID := deptFinance;
@@ -176,6 +339,8 @@ begin
   Result.Departments[2].EmployeeCount := 6;
   Result.Departments[2].Active := True;
   Result.Departments[2].CreatedDate := EncodeDateTime(2010, 3, 20, 9, 0, 0, 0);
+  Result.Departments[2].ShortStringInfo := GenerateTestShortStringRecord;
+  Result.Departments[2].FixedArrayMetrics := GenerateTestFixedArrayRecord;
 
   // 销售部
   Result.Departments[3].DepartmentID := deptSales;
@@ -185,6 +350,8 @@ begin
   Result.Departments[3].EmployeeCount := 15;
   Result.Departments[3].Active := True;
   Result.Departments[3].CreatedDate := EncodeDateTime(2010, 4, 15, 9, 0, 0, 0);
+  Result.Departments[3].ShortStringInfo := GenerateTestShortStringRecord;
+  Result.Departments[3].FixedArrayMetrics := GenerateTestFixedArrayRecord;
 
   // 市场部
   Result.Departments[4].DepartmentID := deptMarketing;
@@ -194,14 +361,16 @@ begin
   Result.Departments[4].EmployeeCount := 12;
   Result.Departments[4].Active := True;
   Result.Departments[4].CreatedDate := EncodeDateTime(2010, 5, 1, 9, 0, 0, 0);
+  Result.Departments[4].ShortStringInfo := GenerateTestShortStringRecord;
+  Result.Departments[4].FixedArrayMetrics := GenerateTestFixedArrayRecord;
 
   // 员工信息
   SetLength(Result.Employees, 3);
 
-  // 员工1 - 张三
+  // 员工1 - 经理
   Result.Employees[0].EmployeeID := 1001;
-  Result.Employees[0].FirstName := '三';
-  Result.Employees[0].LastName := '张';
+  Result.Employees[0].FirstName := '张';
+  Result.Employees[0].LastName := '三';
   Result.Employees[0].FullName := '张三';
   Result.Employees[0].DateOfBirth := EncodeDate(1985, 6, 15);
   Result.Employees[0].HireDate := EncodeDateTime(2010, 3, 15, 9, 30, 0, 0);
@@ -210,6 +379,12 @@ begin
   Result.Employees[0].Status := esActive;
   Result.Employees[0].Department := deptIT;
   Result.Employees[0].IsManager := True;
+
+  // 打包记录测试数据
+  Result.Employees[0].ShortStringData := GenerateTestShortStringRecord;
+  Result.Employees[0].FixedArrayData := GenerateTestFixedArrayRecord;
+  Result.Employees[0].EdgeCaseData := GenerateTestEdgeCaseRecord;
+  Result.Employees[0].ComplexData := GenerateTestComplexPackedRecord;
 
   // 联系方式
   Result.Employees[0].ContactInfo.Email := 'zhangsan@techinnovation.com';
@@ -252,8 +427,8 @@ begin
   Result.Employees[0].EmergencyContacts[1].Relationship := '母亲';
   Result.Employees[0].EmergencyContacts[1].Phone := '+86-13800138003';
 
-  // 新增数组类型测试数据 - 员工1
-  // 整数数组 - 绩效评分
+  // 各种数组类型测试 - 员工1
+  // 整数数组 - 绩效分数
   SetLength(Result.Employees[0].PerformanceScores, 4);
   Result.Employees[0].PerformanceScores[0] := 95;
   Result.Employees[0].PerformanceScores[1] := 88;
@@ -286,8 +461,6 @@ begin
   Result.Employees[0].AttendanceRecords[1] := EncodeDateTime(2024, 6, 1, 12, 0, 0, 0);
   Result.Employees[0].AttendanceRecords[2] := EncodeDateTime(2024, 6, 1, 18, 15, 0, 0);
 
-  // 枚举数组已移除 - 项目状态
-
   // 布尔数组 - 任务完成状态
   SetLength(Result.Employees[0].TaskCompletions, 6);
   Result.Employees[0].TaskCompletions[0] := True;
@@ -297,10 +470,17 @@ begin
   Result.Employees[0].TaskCompletions[4] := False;
   Result.Employees[0].TaskCompletions[5] := True;
 
-  // 员工2 - 李四
+  // 枚举数组 - 优先级级别
+  SetLength(Result.Employees[0].PriorityLevels, 4);
+  Result.Employees[0].PriorityLevels[0] := prHigh;
+  Result.Employees[0].PriorityLevels[1] := prMedium;
+  Result.Employees[0].PriorityLevels[2] := prLow;
+  Result.Employees[0].PriorityLevels[3] := prCritical;
+
+  // 员工2 - 普通员工
   Result.Employees[1].EmployeeID := 1002;
-  Result.Employees[1].FirstName := '四';
-  Result.Employees[1].LastName := '李';
+  Result.Employees[1].FirstName := '李';
+  Result.Employees[1].LastName := '四';
   Result.Employees[1].FullName := '李四';
   Result.Employees[1].DateOfBirth := EncodeDate(1988, 9, 20);
   Result.Employees[1].HireDate := EncodeDateTime(2012, 7, 1, 10, 0, 0, 0);
@@ -309,6 +489,12 @@ begin
   Result.Employees[1].Status := esActive;
   Result.Employees[1].Department := deptHR;
   Result.Employees[1].IsManager := False;
+
+  // 打包记录测试数据
+  Result.Employees[1].ShortStringData := GenerateTestShortStringRecord;
+  Result.Employees[1].FixedArrayData := GenerateTestFixedArrayRecord;
+  Result.Employees[1].EdgeCaseData := GenerateTestEdgeCaseRecord;
+  Result.Employees[1].ComplexData := GenerateTestComplexPackedRecord;
 
   Result.Employees[1].ContactInfo.Email := 'lisi@techinnovation.com';
   Result.Employees[1].ContactInfo.Phone := '+86-10-12345679';
@@ -328,52 +514,49 @@ begin
   Result.Employees[1].Skills[2] := '员工培训';
 
   SetLength(Result.Employees[1].EmergencyContacts, 1);
-  Result.Employees[1].EmergencyContacts[0].Name := '李配偶';
-  Result.Employees[1].EmergencyContacts[0].Relationship := '配偶';
+  Result.Employees[1].EmergencyContacts[0].Name := '李妻子';
+  Result.Employees[1].EmergencyContacts[0].Relationship := '妻子';
   Result.Employees[1].EmergencyContacts[0].Phone := '+86-13800138005';
 
-  // 新增数组类型测试数据 - 员工2
-  // 整数数组 - 绩效评分
+  // 各种数组类型测试 - 员工2
   SetLength(Result.Employees[1].PerformanceScores, 3);
   Result.Employees[1].PerformanceScores[0] := 85;
   Result.Employees[1].PerformanceScores[1] := 78;
   Result.Employees[1].PerformanceScores[2] := 82;
 
-  // 浮点数组 - 奖金历史
   SetLength(Result.Employees[1].BonusHistory, 2);
   Result.Employees[1].BonusHistory[0] := 8000.25;
   Result.Employees[1].BonusHistory[1] := 9500.50;
 
-  // 日期数组 - 工作日期
   SetLength(Result.Employees[1].WorkDates, 4);
   Result.Employees[1].WorkDates[0] := EncodeDate(2024, 1, 10);
   Result.Employees[1].WorkDates[1] := EncodeDate(2024, 2, 15);
   Result.Employees[1].WorkDates[2] := EncodeDate(2024, 3, 20);
   Result.Employees[1].WorkDates[3] := EncodeDate(2024, 4, 25);
 
-  // 时间数组 - 工作时间
   SetLength(Result.Employees[1].WorkTimes, 2);
   Result.Employees[1].WorkTimes[0] := EncodeTime(8, 30, 0, 0);
   Result.Employees[1].WorkTimes[1] := EncodeTime(17, 30, 0, 0);
 
-  // 日期时间数组 - 考勤记录
   SetLength(Result.Employees[1].AttendanceRecords, 2);
   Result.Employees[1].AttendanceRecords[0] := EncodeDateTime(2024, 6, 2, 8, 45, 0, 0);
   Result.Employees[1].AttendanceRecords[1] := EncodeDateTime(2024, 6, 2, 17, 45, 0, 0);
 
-  // 枚举数组已移除 - 项目状态
-
-  // 布尔数组 - 任务完成状态
   SetLength(Result.Employees[1].TaskCompletions, 4);
   Result.Employees[1].TaskCompletions[0] := True;
   Result.Employees[1].TaskCompletions[1] := False;
   Result.Employees[1].TaskCompletions[2] := True;
   Result.Employees[1].TaskCompletions[3] := True;
 
-  // 员工3 - 王五 (离职状态)
+  SetLength(Result.Employees[1].PriorityLevels, 3);
+  Result.Employees[1].PriorityLevels[0] := prMedium;
+  Result.Employees[1].PriorityLevels[1] := prLow;
+  Result.Employees[1].PriorityLevels[2] := prHigh;
+
+  // 员工3 - 离职员工
   Result.Employees[2].EmployeeID := 1003;
-  Result.Employees[2].FirstName := '五';
-  Result.Employees[2].LastName := '王';
+  Result.Employees[2].FirstName := '王';
+  Result.Employees[2].LastName := '五';
   Result.Employees[2].FullName := '王五';
   Result.Employees[2].DateOfBirth := EncodeDate(1990, 12, 5);
   Result.Employees[2].HireDate := EncodeDateTime(2015, 1, 15, 9, 0, 0, 0);
@@ -383,12 +566,18 @@ begin
   Result.Employees[2].Department := deptFinance;
   Result.Employees[2].IsManager := False;
 
+  // 打包记录测试数据
+  Result.Employees[2].ShortStringData := GenerateTestShortStringRecord;
+  Result.Employees[2].FixedArrayData := GenerateTestFixedArrayRecord;
+  Result.Employees[2].EdgeCaseData := GenerateTestEdgeCaseRecord;
+  Result.Employees[2].ComplexData := GenerateTestComplexPackedRecord;
+
   Result.Employees[2].ContactInfo.Email := 'wangwu@former.com';
   Result.Employees[2].ContactInfo.Phone := '+86-10-12345680';
   Result.Employees[2].ContactInfo.Mobile := '+86-13800138006';
 
   SetLength(Result.Employees[2].Addresses, 1);
-  Result.Employees[2].Addresses[0].Street := '丰台区南四环西路4号';
+  Result.Employees[2].Addresses[0].Street := '丰台区科技园文化路4号';
   Result.Employees[2].Addresses[0].City := '北京市';
   Result.Employees[2].Addresses[0].State := '丰台区';
   Result.Employees[2].Addresses[0].ZipCode := '100071';
@@ -396,7 +585,7 @@ begin
   Result.Employees[2].Addresses[0].IsPrimary := True;
 
   SetLength(Result.Employees[2].Skills, 2);
-  Result.Employees[2].Skills[0] := '财务会计';
+  Result.Employees[2].Skills[0] := '会计';
   Result.Employees[2].Skills[1] := '税务筹划';
 
   SetLength(Result.Employees[2].EmergencyContacts, 1);
@@ -404,34 +593,23 @@ begin
   Result.Employees[2].EmergencyContacts[0].Relationship := '兄弟';
   Result.Employees[2].EmergencyContacts[0].Phone := '+86-13800138007';
 
-  // 新增数组类型测试数据 - 员工3（离职员工，数组为空或少量数据）
-  // 整数数组 - 绩效评分（空数组）
-  SetLength(Result.Employees[2].PerformanceScores, 0);
-
-  // 浮点数组 - 奖金历史（少量数据）
+  // 各种数组类型测试 - 员工3（离职员工，部分数据为空）
+  SetLength(Result.Employees[2].PerformanceScores, 0); // 空数组
   SetLength(Result.Employees[2].BonusHistory, 1);
   Result.Employees[2].BonusHistory[0] := 5000.00;
-
-  // 日期数组 - 工作日期（空数组）
-  SetLength(Result.Employees[2].WorkDates, 0);
-
-  // 时间数组 - 工作时间（少量数据）
+  SetLength(Result.Employees[2].WorkDates, 0); // 空数组
   SetLength(Result.Employees[2].WorkTimes, 1);
   Result.Employees[2].WorkTimes[0] := EncodeTime(9, 0, 0, 0);
-
-  // 日期时间数组 - 考勤记录（空数组）
-  SetLength(Result.Employees[2].AttendanceRecords, 0);
-
-  // 枚举数组已移除 - 项目状态（少量数据）
-
-  // 布尔数组 - 任务完成状态（少量数据）
+  SetLength(Result.Employees[2].AttendanceRecords, 0); // 空数组
   SetLength(Result.Employees[2].TaskCompletions, 2);
   Result.Employees[2].TaskCompletions[0] := False;
   Result.Employees[2].TaskCompletions[1] := False;
+  SetLength(Result.Employees[2].PriorityLevels, 1);
+  Result.Employees[2].PriorityLevels[0] := prLow;
 
   // 董事会成员
   SetLength(Result.BoardMembers, 3);
-  Result.BoardMembers[0].Name := '董事长';
+  Result.BoardMembers[0].Name := '张董事长';
   Result.BoardMembers[0].Position := '董事会主席';
   Result.BoardMembers[0].Since := EncodeDate(2010, 3, 15);
   Result.BoardMembers[0].Email := 'chairman@techinnovation.com';
@@ -519,13 +697,12 @@ begin
     Company := TJsonRecordConverter.JsonToRecord<TCompany>(JsonStr);
     Result.Success := True;
     Result.ExecutionTime := MilliSecondsBetween(Now, StartTime);
-    Result.DataSize := Length(JsonStr);
+    Result.DataSize := 0;
     Result.ErrorMessage := '';
 
     Writeln('反序列化成功:');
     Writeln('  执行时间: ' + FormatFloat('0.000', Result.ExecutionTime) + ' ms');
-    Writeln('  数据大小: ' + FormatFloat('#,##0', Result.DataSize) + ' 字符');
-    Writeln('  公司验证: ' + Company.CompanyName);
+    Writeln('  公司名称: ' + Company.CompanyName);
     Writeln('  员工数量: ' + IntToStr(Length(Company.Employees)));
     Writeln('  部门数量: ' + IntToStr(Length(Company.Departments)));
     Writeln;
@@ -540,386 +717,383 @@ begin
   end;
 end;
 
-procedure TestRoundTripPerformance(const Company: TCompany; var Result: TTestResult);
+procedure TestDataIntegrity(const Original, Restored: TCompany; var Result: TTestResult);
 var
-  StartTime: TDateTime;
-  JsonStr: string;
-  Company2: TCompany;
-  JsonStr2: string;
+  I, J: Integer;
+  AllMatch: Boolean;
 begin
-  StartTime := Now;
+  AllMatch := True;
+  
   try
-    // 序列化
-    JsonStr := TJsonRecordConverter.RecordToJson<TCompany>(Company);
-    // 反序列化
-    Company2 := TJsonRecordConverter.JsonToRecord<TCompany>(JsonStr);
-    // 再次序列化
-    JsonStr2 := TJsonRecordConverter.RecordToJson<TCompany>(Company2);
+    // 测试基本字段
+    if Original.CompanyID <> Restored.CompanyID then AllMatch := False;
+    if Original.CompanyName <> Restored.CompanyName then AllMatch := False;
+    if Original.LegalName <> Restored.LegalName then AllMatch := False;
+    if Original.TaxID <> Restored.TaxID then AllMatch := False;
+    if Original.FoundedDate <> Restored.FoundedDate then AllMatch := False;
 
-    Result.Success := (JsonStr = JsonStr2);
-    Result.ExecutionTime := MilliSecondsBetween(Now, StartTime);
-    Result.DataSize := Length(JsonStr);
+    // 测试打包记录数据完整性
+    if Original.CompanyShortStrings.PCBName <> Restored.CompanyShortStrings.PCBName then AllMatch := False;
+    if Original.CompanyShortStrings.Description <> Restored.CompanyShortStrings.Description then AllMatch := False;
+    if Original.CompanyShortStrings.Code <> Restored.CompanyShortStrings.Code then AllMatch := False;
+    if Original.CompanyShortStrings.Active <> Restored.CompanyShortStrings.Active then AllMatch := False;
+    if Original.CompanyShortStrings.Version <> Restored.CompanyShortStrings.Version then AllMatch := False;
 
-    if Result.Success then
-      Result.ErrorMessage := ''
+    // 测试定长数组数据
+    for I := 0 to 4 do
+      if Original.CompanyFixedArrays.Data[I] <> Restored.CompanyFixedArrays.Data[I] then AllMatch := False;
+    
+    for I := 0 to 2 do
+      for J := 0 to 2 do
+        if Abs(Original.CompanyFixedArrays.Matrix[I,J] - Restored.CompanyFixedArrays.Matrix[I,J]) > 0.001 then AllMatch := False;
+    
+    for I := 0 to 7 do
+      if Original.CompanyFixedArrays.Flags[I] <> Restored.CompanyFixedArrays.Flags[I] then AllMatch := False;
+    
+    for I := 0 to 9 do
+      if Original.CompanyFixedArrays.Values[I] <> Restored.CompanyFixedArrays.Values[I] then AllMatch := False;
+    
+    if Original.CompanyFixedArrays.Name <> Restored.CompanyFixedArrays.Name then AllMatch := False;
+
+    // 测试董事会成员数据
+    if Length(Original.BoardMembers) <> Length(Restored.BoardMembers) then AllMatch := False;
+    
+    for I := 0 to High(Original.BoardMembers) do
+    begin
+      if Original.BoardMembers[I].Name <> Restored.BoardMembers[I].Name then AllMatch := False;
+      if Original.BoardMembers[I].Position <> Restored.BoardMembers[I].Position then AllMatch := False;
+      if Original.BoardMembers[I].Since <> Restored.BoardMembers[I].Since then AllMatch := False;
+      if Original.BoardMembers[I].Email <> Restored.BoardMembers[I].Email then AllMatch := False;
+    end;
+
+    // 测试财务数据
+    if Original.FinancialData.AnnualRevenue <> Restored.FinancialData.AnnualRevenue then AllMatch := False;
+    if Original.FinancialData.MarketCap <> Restored.FinancialData.MarketCap then AllMatch := False;
+    if Abs(Original.FinancialData.StockPrice - Restored.FinancialData.StockPrice) > 0.001 then AllMatch := False;
+    if Original.FinancialData.Currency <> Restored.FinancialData.Currency then AllMatch := False;
+    if Original.FinancialData.FiscalYearEnd <> Restored.FinancialData.FiscalYearEnd then AllMatch := False;
+
+    // 测试设置数据
+    if Original.Settings.TimeZone <> Restored.Settings.TimeZone then AllMatch := False;
+    if Original.Settings.Language <> Restored.Settings.Language then AllMatch := False;
+    if Original.Settings.Currency <> Restored.Settings.Currency then AllMatch := False;
+    if Original.Settings.DateFormat <> Restored.Settings.DateFormat then AllMatch := False;
+    if Original.Settings.TimeFormat <> Restored.Settings.TimeFormat then AllMatch := False;
+    
+    // 测试功能特性
+    if Length(Original.Settings.Features) <> Length(Restored.Settings.Features) then AllMatch := False;
+    
+    for I := 0 to High(Original.Settings.Features) do
+    begin
+      if Original.Settings.Features[I].FeatureName <> Restored.Settings.Features[I].FeatureName then AllMatch := False;
+      if Original.Settings.Features[I].Enabled <> Restored.Settings.Features[I].Enabled then AllMatch := False;
+      if Original.Settings.Features[I].Config <> Restored.Settings.Features[I].Config then AllMatch := False;
+    end;
+
+    // 测试员工数据
+    if Length(Original.Employees) <> Length(Restored.Employees) then AllMatch := False;
+    
+    for I := 0 to High(Original.Employees) do
+    begin
+      if Original.Employees[I].EmployeeID <> Restored.Employees[I].EmployeeID then AllMatch := False;
+      if Original.Employees[I].FirstName <> Restored.Employees[I].FirstName then AllMatch := False;
+      if Original.Employees[I].Status <> Restored.Employees[I].Status then AllMatch := False;
+      
+      // 测试员工打包记录数据
+      if Original.Employees[I].ShortStringData.PCBName <> Restored.Employees[I].ShortStringData.PCBName then AllMatch := False;
+      if Original.Employees[I].FixedArrayData.ID <> Restored.Employees[I].FixedArrayData.ID then AllMatch := False;
+      if Original.Employees[I].EdgeCaseData.Status <> Restored.Employees[I].EdgeCaseData.Status then AllMatch := False;
+      if Original.Employees[I].ComplexData.Header <> Restored.Employees[I].ComplexData.Header then AllMatch := False;
+      
+      // 测试数组数据
+      if Length(Original.Employees[I].PerformanceScores) <> Length(Restored.Employees[I].PerformanceScores) then AllMatch := False;
+      if Length(Original.Employees[I].Skills) <> Length(Restored.Employees[I].Skills) then AllMatch := False;
+      if Length(Original.Employees[I].PriorityLevels) <> Length(Restored.Employees[I].PriorityLevels) then AllMatch := False;
+      
+      // 测试紧急联系人
+      if Length(Original.Employees[I].EmergencyContacts) <> Length(Restored.Employees[I].EmergencyContacts) then AllMatch := False;
+      
+      for J := 0 to High(Original.Employees[I].EmergencyContacts) do
+      begin
+        if Original.Employees[I].EmergencyContacts[J].Name <> Restored.Employees[I].EmergencyContacts[J].Name then AllMatch := False;
+        if Original.Employees[I].EmergencyContacts[J].Relationship <> Restored.Employees[I].EmergencyContacts[J].Relationship then AllMatch := False;
+        if Original.Employees[I].EmergencyContacts[J].Phone <> Restored.Employees[I].EmergencyContacts[J].Phone then AllMatch := False;
+      end;
+    end;
+
+    Result.Success := AllMatch;
+    Result.ErrorMessage := '';
+    if AllMatch then
+      Result.TestName := '数据完整性测试通过'
     else
-      Result.ErrorMessage := '往返序列化结果不一致';
-
-    Writeln('往返序列化测试:');
-    Writeln('  执行时间: ' + FormatFloat('0.000', Result.ExecutionTime) + ' ms');
-    Writeln('  数据一致性: ' + BoolToStr(Result.Success));
-    Writeln;
+      Result.TestName := '数据完整性测试失败';
+      
   except
     on E: Exception do
     begin
       Result.Success := False;
       Result.ErrorMessage := E.Message;
-      Result.ExecutionTime := MilliSecondsBetween(Now, StartTime);
-      Writeln('往返序列化失败: ' + E.Message);
+      Result.TestName := '数据完整性测试异常: ' + E.Message;
     end;
   end;
 end;
 
-procedure ValidateArrayTypes(const Company: TCompany);
-begin
-  Writeln('=== 数组类型验证 ===');
-  Writeln;
-
-  if Length(Company.Employees) = 0 then
-  begin
-    Writeln('错误: 没有员工数据进行数组验证');
-    Exit;
-  end;
-
-  // 验证员工1的数组数据
-  Writeln('员工1 (张三) 数组数据验证:');
-
-  // 整数数组 - 绩效评分
-  Writeln('  绩效评分数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].PerformanceScores)));
-  if Length(Company.Employees[0].PerformanceScores) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].PerformanceScores) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(Company.Employees[0].PerformanceScores[I]);
-    end;
-    Writeln(']');
-  end;
-
-  // 浮点数组 - 奖金历史
-  Writeln('  奖金历史数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].BonusHistory)));
-  if Length(Company.Employees[0].BonusHistory) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].BonusHistory) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(FormatFloat('0.00', Company.Employees[0].BonusHistory[I]));
-    end;
-    Writeln(']');
-  end;
-
-  // 日期数组 - 工作日期
-  Writeln('  工作日期数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].WorkDates)));
-  if Length(Company.Employees[0].WorkDates) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].WorkDates) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(DateToStr(Company.Employees[0].WorkDates[I]));
-    end;
-    Writeln(']');
-  end;
-
-  // 时间数组 - 工作时间
-  Writeln('  工作时间数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].WorkTimes)));
-  if Length(Company.Employees[0].WorkTimes) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].WorkTimes) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(TimeToStr(Company.Employees[0].WorkTimes[I]));
-    end;
-    Writeln(']');
-  end;
-
-  // 日期时间数组 - 考勤记录
-  Writeln('  考勤记录数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].AttendanceRecords)));
-  if Length(Company.Employees[0].AttendanceRecords) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].AttendanceRecords) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(DateTimeToStr(Company.Employees[0].AttendanceRecords[I]));
-    end;
-    Writeln(']');
-  end;
-
-  // 枚举数组已移除 - 项目状态
-
-  // 布尔数组 - 任务完成状态
-  Writeln('  任务完成状态数组:');
-  Writeln('    长度: ' + IntToStr(Length(Company.Employees[0].TaskCompletions)));
-  if Length(Company.Employees[0].TaskCompletions) > 0 then
-  begin
-    Write('    值: [');
-    for var I := 0 to High(Company.Employees[0].TaskCompletions) do
-    begin
-      if I > 0 then
-        Write(', ');
-      Write(BoolToStr(Company.Employees[0].TaskCompletions[I], True));
-    end;
-    Writeln(']');
-  end;
-
-  Writeln;
-
-  // 验证员工2的数组数据
-  Writeln('员工2 (李四) 数组数据验证:');
-  Writeln('  绩效评分数组长度: ' + IntToStr(Length(Company.Employees[1].PerformanceScores)));
-  Writeln('  奖金历史数组长度: ' + IntToStr(Length(Company.Employees[1].BonusHistory)));
-  Writeln('  工作日期数组长度: ' + IntToStr(Length(Company.Employees[1].WorkDates)));
-  Writeln('  工作时间数组长度: ' + IntToStr(Length(Company.Employees[1].WorkTimes)));
-  Writeln('  考勤记录数组长度: ' + IntToStr(Length(Company.Employees[1].AttendanceRecords)));
-  // 项目状态数组已移除
-  Writeln('  任务完成状态数组长度: ' + IntToStr(Length(Company.Employees[1].TaskCompletions)));
-  Writeln;
-
-  // 验证员工3的数组数据（离职员工，主要为空数组）
-  Writeln('员工3 (王五) 数组数据验证:');
-  Writeln('  绩效评分数组长度: ' + IntToStr(Length(Company.Employees[2].PerformanceScores)) + ' (空数组)');
-  Writeln('  奖金历史数组长度: ' + IntToStr(Length(Company.Employees[2].BonusHistory)));
-  Writeln('  工作日期数组长度: ' + IntToStr(Length(Company.Employees[2].WorkDates)) + ' (空数组)');
-  Writeln('  工作时间数组长度: ' + IntToStr(Length(Company.Employees[2].WorkTimes)));
-  Writeln('  考勤记录数组长度: ' + IntToStr(Length(Company.Employees[2].AttendanceRecords)) + ' (空数组)');
-  // 项目状态数组已移除
-  Writeln('  任务完成状态数组长度: ' + IntToStr(Length(Company.Employees[2].TaskCompletions)));
-  Writeln;
-end;
-
-procedure ValidateComplexData(const Company: TCompany);
-begin
-  Writeln('=== 数据验证 ===');
-  Writeln;
-
-  // 公司基本信息验证
-  Writeln('公司信息:');
-  Writeln('  公司ID: ' + Company.CompanyID);
-  Writeln('  公司名称: ' + Company.CompanyName);
-  Writeln('  成立日期: ' + DateToStr(Company.FoundedDate));
-  Writeln('  税务ID: ' + Company.TaxID);
-  Writeln;
-
-  // 联系方式验证
-  Writeln('联系方式:');
-  Writeln('  邮箱: ' + Company.ContactInfo.Email);
-  Writeln('  电话: ' + Company.ContactInfo.Phone);
-  Writeln('  传真: ' + Company.ContactInfo.Fax);
-  Writeln('  网站: ' + Company.ContactInfo.Website);
-  Writeln;
-
-  // 总部地址验证
-  Writeln('总部地址:');
-  Writeln('  街道: ' + Company.Headquarters.Street);
-  Writeln('  城市: ' + Company.Headquarters.City);
-  Writeln('  州/省: ' + Company.Headquarters.State);
-  Writeln('  邮编: ' + Company.Headquarters.ZipCode);
-  Writeln('  国家: ' + Company.Headquarters.Country);
-  Writeln('  主要地址: ' + BoolToStr(Company.Headquarters.IsPrimary));
-  Writeln;
-
-  // 部门验证
-  Writeln('部门信息 (共 ' + IntToStr(Length(Company.Departments)) + ' 个部门):');
-  for var I := 0 to High(Company.Departments) do
-  begin
-    Writeln('  部门 ' + IntToStr(I + 1) + ':');
-    Writeln('    部门ID: ' + IntToStr(Ord(Company.Departments[I].DepartmentID)));
-    Writeln('    部门名称: ' + Company.Departments[I].DepartmentName);
-    Writeln('    经理ID: ' + IntToStr(Company.Departments[I].ManagerID));
-    Writeln('    预算: ' + FormatFloat('#,##0.00', Company.Departments[I].Budget));
-    Writeln('    员工数: ' + IntToStr(Company.Departments[I].EmployeeCount));
-    Writeln('    状态: ' + BoolToStr(Company.Departments[I].Active));
-    Writeln('    创建时间: ' + DateTimeToStr(Company.Departments[I].CreatedDate));
-  end;
-  Writeln;
-
-  // 员工验证
-  Writeln('员工信息 (共 ' + IntToStr(Length(Company.Employees)) + ' 名员工):');
-  for var I := 0 to High(Company.Employees) do
-  begin
-    var Emp := Company.Employees[I];
-    Writeln('  员工 ' + IntToStr(I + 1) + ':');
-    Writeln('    员工ID: ' + IntToStr(Emp.EmployeeID));
-    Writeln('    姓名: ' + Emp.FullName);
-    Writeln('    出生日期: ' + DateToStr(Emp.DateOfBirth));
-    Writeln('    入职日期: ' + DateTimeToStr(Emp.HireDate));
-    Writeln('    年薪: ' + FormatFloat('#,##0.00', Emp.Salary));
-    Writeln('    时薪: ' + FormatFloat('#,##0.00', Emp.HourlyRate));
-    Writeln('    状态: ' + IntToStr(Ord(Emp.Status)));
-    Writeln('    部门: ' + IntToStr(Ord(Emp.Department)));
-    Writeln('    是否经理: ' + BoolToStr(Emp.IsManager));
-    Writeln('    邮箱: ' + Emp.ContactInfo.Email);
-    Writeln('    地址数: ' + IntToStr(Length(Emp.Addresses)));
-    Writeln('    技能数: ' + IntToStr(Length(Emp.Skills)));
-    Writeln('    紧急联系人数: ' + IntToStr(Length(Emp.EmergencyContacts)));
-  end;
-  Writeln;
-
-  // 董事会成员验证
-  Writeln('董事会成员 (共 ' + IntToStr(Length(Company.BoardMembers)) + ' 名):');
-  for var I := 0 to High(Company.BoardMembers) do
-  begin
-    Writeln('  成员 ' + IntToStr(I + 1) + ':');
-    Writeln('    姓名: ' + Company.BoardMembers[I].Name);
-    Writeln('    职位: ' + Company.BoardMembers[I].Position);
-    Writeln('    任职时间: ' + DateToStr(Company.BoardMembers[I].Since));
-    Writeln('    邮箱: ' + Company.BoardMembers[I].Email);
-  end;
-  Writeln;
-
-  // 财务数据验证
-  Writeln('财务数据:');
-  Writeln('  年收入: ' + FormatFloat('#,##0.00', Company.FinancialData.AnnualRevenue));
-  Writeln('  市值: ' + FormatFloat('#,##0.00', Company.FinancialData.MarketCap));
-  Writeln('  股价: ' + FormatFloat('#,##0.00', Company.FinancialData.StockPrice));
-  Writeln('  货币: ' + Company.FinancialData.Currency);
-  Writeln('  财年末: ' + DateToStr(Company.FinancialData.FiscalYearEnd));
-  Writeln;
-
-  // 设置验证
-  Writeln('系统设置:');
-  Writeln('  时区: ' + Company.Settings.TimeZone);
-  Writeln('  语言: ' + Company.Settings.Language);
-  Writeln('  货币: ' + Company.Settings.Currency);
-  Writeln('  日期格式: ' + Company.Settings.DateFormat);
-  Writeln('  时间格式: ' + Company.Settings.TimeFormat);
-  Writeln('  功能特性数: ' + IntToStr(Length(Company.Settings.Features)));
-end;
-
-procedure RunAllTests;
+procedure TestSpecificPackedRecordFeatures;
 var
-  Company: TCompany;
+  Options: TConvertOptions;
+  OriginalShort, RestoredShort: TShortStringRecord;
+  OriginalFixed, RestoredFixed: TFixedArrayRecord;
+  OriginalEdge, RestoredEdge: TEdgeCasePackedRecord;
+  OriginalComplex, RestoredComplex: TComplexPackedRecord;
   JsonStr: string;
-  SerializeResult, DeserializeResult, RoundTripResult: TTestResult;
+  AllTestsPassed: Boolean;
 begin
-  Writeln('=== 完整JSON转换器测试套件 ===');
-  Writeln('版本: 1.0.0');
-  Writeln('测试时间: ' + DateTimeToStr(Now));
-  Writeln('=====================================');
+  Writeln('=== 特定打包记录功能测试 ===');
   Writeln;
-
+  
+  AllTestsPassed := True;
+  Options.Init;
+  
   try
-    // 生成测试数据
-    Writeln('1. 生成复杂测试数据...');
-    Company := GenerateTestCompany;
-    Writeln('   ? 测试数据生成完成');
-    Writeln;
-
-    // 验证原始数据
-    Writeln('2. 验证原始数据完整性...');
-    ValidateComplexData(Company);
-    Writeln('   ? 原始数据验证完成');
-    Writeln;
-
-    // 数组类型验证
-    Writeln('2.1 验证数组类型数据...');
-    ValidateArrayTypes(Company);
-    Writeln('   ? 数组类型验证完成');
-    Writeln;
-
-    // 序列化测试
-    Writeln('3. 执行序列化性能测试...');
-    TestSerializationPerformance(Company, SerializeResult);
-
-    if SerializeResult.Success then
+    // 测试1: 短字符串打包记录
+    Writeln('测试1: 短字符串打包记录');
+    OriginalShort := GenerateTestShortStringRecord;
+    JsonStr := TJsonRecordConverter.RecordToJson<TShortStringRecord>(OriginalShort, Options);
+    RestoredShort := TJsonRecordConverter.JsonToRecord<TShortStringRecord>(JsonStr, Options);
+    
+    if (OriginalShort.PCBName = RestoredShort.PCBName) and
+       (OriginalShort.Description = RestoredShort.Description) and
+       (OriginalShort.Code = RestoredShort.Code) and
+       (OriginalShort.Active = RestoredShort.Active) and
+       (OriginalShort.Version = RestoredShort.Version) then
     begin
-      JsonStr := TJsonRecordConverter.RecordToJson<TCompany>(Company);
+      Writeln('  ? 短字符串测试通过');
+    end
+    else
+    begin
+      Writeln('  ? 短字符串测试失败');
+      AllTestsPassed := False;
+    end;
+    Writeln;
+    
+    // 测试2: 定长数组打包记录
+    Writeln('测试2: 定长数组打包记录');
+    OriginalFixed := GenerateTestFixedArrayRecord;
+    JsonStr := TJsonRecordConverter.RecordToJson<TFixedArrayRecord>(OriginalFixed, Options);
+    RestoredFixed := TJsonRecordConverter.JsonToRecord<TFixedArrayRecord>(JsonStr, Options);
+    
+    if (OriginalFixed.ID = RestoredFixed.ID) and
+       (OriginalFixed.Data[0] = RestoredFixed.Data[0]) and
+       (OriginalFixed.Data[4] = RestoredFixed.Data[4]) and
+       (Abs(OriginalFixed.Matrix[1,1] - RestoredFixed.Matrix[1,1]) < 0.001) and
+       (OriginalFixed.Flags[0] = RestoredFixed.Flags[0]) and
+       (OriginalFixed.Flags[7] = RestoredFixed.Flags[7]) and
+       (OriginalFixed.Values[9] = RestoredFixed.Values[9]) and
+       (OriginalFixed.Name = RestoredFixed.Name) then
+    begin
+      Writeln('  ? 定长数组测试通过');
+    end
+    else
+    begin
+      Writeln('  ? 定长数组测试失败');
+      AllTestsPassed := False;
+    end;
+    Writeln;
+    
+    // 测试3: 边界情况打包记录
+    Writeln('测试3: 边界情况打包记录');
+    OriginalEdge := GenerateTestEdgeCaseRecord;
+    JsonStr := TJsonRecordConverter.RecordToJson<TEdgeCasePackedRecord>(OriginalEdge, Options);
+    RestoredEdge := TJsonRecordConverter.JsonToRecord<TEdgeCasePackedRecord>(JsonStr, Options);
+    
+    if (OriginalEdge.SmallArray[0] = RestoredEdge.SmallArray[0]) and
+       (OriginalEdge.LargeArray[9] = RestoredEdge.LargeArray[9]) and
+       (OriginalEdge.BoolArray[15] = RestoredEdge.BoolArray[15]) and
+       (OriginalEdge.LongString = RestoredEdge.LongString) and
+       (OriginalEdge.Status = RestoredEdge.Status) and
+       (OriginalEdge.Priority = RestoredEdge.Priority) then
+    begin
+      Writeln('  ? 边界情况测试通过');
+    end
+    else
+    begin
+      Writeln('  ? 边界情况测试失败');
+      AllTestsPassed := False;
+    end;
+    Writeln;
+    
+    // 测试4: 复杂打包记录
+    Writeln('测试4: 复杂打包记录');
+    OriginalComplex := GenerateTestComplexPackedRecord;
+    JsonStr := TJsonRecordConverter.RecordToJson<TComplexPackedRecord>(OriginalComplex, Options);
+    RestoredComplex := TJsonRecordConverter.JsonToRecord<TComplexPackedRecord>(JsonStr, Options);
+    
+    if (OriginalComplex.Header = RestoredComplex.Header) and
+       (OriginalComplex.Count = RestoredComplex.Count) and
+       (Abs(OriginalComplex.Matrix[2,2] - RestoredComplex.Matrix[2,2]) < 0.001) and
+       (OriginalComplex.Flags[0] = RestoredComplex.Flags[0]) and
+       (OriginalComplex.Data[4] = RestoredComplex.Data[4]) and
+       (Abs(OriginalComplex.Ratio - RestoredComplex.Ratio) < 0.001) and
+       (OriginalComplex.IsActive = RestoredComplex.IsActive) and
+       (OriginalComplex.Category = RestoredComplex.Category) then
+    begin
+      Writeln('  ? 复杂打包记录测试通过');
+    end
+    else
+    begin
+      Writeln('  ? 复杂打包记录测试失败');
+      AllTestsPassed := False;
+    end;
+    Writeln;
+    
+    if AllTestsPassed then
+      Writeln('所有特定打包记录功能测试通过！')
+    else
+      Writeln('部分打包记录功能测试失败！');
+      
+  except
+    on E: Exception do
+    begin
+      Writeln('特定打包记录功能测试异常: ' + E.Message);
+      AllTestsPassed := False;
+    end;
+  end;
+end;
 
-      // 反序列化测试
-      Writeln('4. 执行反序列化性能测试...');
-      TestDeserializationPerformance(JsonStr, DeserializeResult);
+{ 主程序 }
 
-      if DeserializeResult.Success then
+var
+  Company, RestoredCompany: TCompany;
+  JsonStr: string;
+  SerializeResult, DeserializeResult, IntegrityResult: TTestResult;
+  Options: TConvertOptions;
+  AllTestsPassed: Boolean;
+
+begin
+  try
+    Writeln('Delphi JSON转换器 - 完整功能测试');
+    Writeln('=====================================');
+    Writeln;
+    
+    // 初始化选项
+    Options.Init;
+    Options.StrictMode := True; // 启用严格模式测试
+    
+    // 生成测试数据
+    Writeln('生成测试数据...');
+    Company := GenerateTestCompany;
+    Writeln('测试数据生成完成');
+    Writeln;
+    
+    // 测试特定打包记录功能
+    TestSpecificPackedRecordFeatures;
+    Writeln;
+    
+    // 序列化性能测试
+    Writeln('=== 序列化性能测试 ===');
+    TestSerializationPerformance(Company, SerializeResult);
+    if not SerializeResult.Success then
+    begin
+      Writeln('序列化测试失败，程序终止');
+      Exit;
+    end;
+    JsonStr := TJsonRecordConverter.RecordToJson<TCompany>(Company, Options);
+    Writeln;
+    
+    // 反序列化性能测试
+    Writeln('=== 反序列化性能测试 ===');
+    TestDeserializationPerformance(JsonStr, DeserializeResult);
+    if not DeserializeResult.Success then
+    begin
+      Writeln('反序列化测试失败，程序终止');
+      Exit;
+    end;
+    RestoredCompany := TJsonRecordConverter.JsonToRecord<TCompany>(JsonStr, Options);
+    Writeln;
+    
+    // 数据完整性测试
+    Writeln('=== 数据完整性测试 ===');
+    TestDataIntegrity(Company, RestoredCompany, IntegrityResult);
+    Writeln(IntegrityResult.TestName);
+    if not IntegrityResult.Success then
+    begin
+      Writeln('数据完整性测试失败: ' + IntegrityResult.ErrorMessage);
+    end;
+    Writeln;
+    
+    // 测试严格模式下的错误处理
+    Writeln('=== 严格模式错误处理测试 ===');
+    try
+      // 创建包含未知字段的JSON
+      var ModifiedJsonStr := StringReplace(JsonStr, '"CompanyID":', '"UnknownField":"test", "CompanyID":', []);
+      var TestCompany := TJsonRecordConverter.JsonToRecord<TCompany>(ModifiedJsonStr, Options);
+      Writeln('  ? 严格模式未正确检测未知字段');
+    except
+      on E: Exception do
       begin
-        // 往返序列化测试
-        Writeln('5. 执行往返序列化测试...');
-        TestRoundTripPerformance(Company, RoundTripResult);
-
-        // 最终验证
-        if RoundTripResult.Success then
-        begin
-          Writeln('6. 最终数据验证...');
-          var Company2 := TJsonRecordConverter.JsonToRecord<TCompany>(JsonStr);
-          ValidateComplexData(Company2);
-          Writeln('   ? 最终数据验证完成');
-          Writeln;
-
-          // 最终数组类型验证
-          Writeln('6.1 验证反序列化后的数组类型数据...');
-          ValidateArrayTypes(Company2);
-          Writeln('   ? 反序列化数组类型验证完成');
-        end;
+        Writeln('  ? 严格模式正确检测未知字段: ' + E.Message);
       end;
     end;
-
-    // 测试总结
     Writeln;
+    
+    // 测试非严格模式
+    Writeln('=== 非严格模式测试 ===');
+    Options.StrictMode := False;
+    try
+      var ModifiedJsonStr := StringReplace(JsonStr, '"CompanyID":', '"UnknownField":"test", "CompanyID":', []);
+      var TestCompany := TJsonRecordConverter.JsonToRecord<TCompany>(ModifiedJsonStr, Options);
+      Writeln('  ? 非严格模式忽略未知字段');
+    except
+      on E: Exception do
+      begin
+        Writeln('  ? 非严格模式错误: ' + E.Message);
+      end;
+    end;
+    Writeln;
+    
+    // 汇总测试结果
+    AllTestsPassed := SerializeResult.Success and DeserializeResult.Success and IntegrityResult.Success;
+    
     Writeln('=== 测试总结 ===');
-    Writeln('序列化测试: ' + BoolToStr(SerializeResult.Success));
-    if not SerializeResult.Success then
-      Writeln('  错误: ' + SerializeResult.ErrorMessage);
-
-    Writeln('反序列化测试: ' + BoolToStr(DeserializeResult.Success));
-    if not DeserializeResult.Success then
-      Writeln('  错误: ' + DeserializeResult.ErrorMessage);
-
-    Writeln('往返序列化测试: ' + BoolToStr(RoundTripResult.Success));
-    if not RoundTripResult.Success then
-      Writeln('  错误: ' + RoundTripResult.ErrorMessage);
-
-    Writeln;
-    Writeln('性能统计:');
-    Writeln('  序列化时间: ' + FormatFloat('0.000', SerializeResult.ExecutionTime) + ' ms');
-    Writeln('  反序列化时间: ' + FormatFloat('0.000', DeserializeResult.ExecutionTime) + ' ms');
-    Writeln('  往返总时间: ' + FormatFloat('0.000', RoundTripResult.ExecutionTime) + ' ms');
-    Writeln('  数据大小: ' + FormatFloat('#,##0', SerializeResult.DataSize) + ' 字符');
-
-    var AllPassed := SerializeResult.Success and DeserializeResult.Success and RoundTripResult.Success;
-    Writeln;
-    Writeln('总体结果: ' + BoolToStr(AllPassed));
-    Readln;
+    if AllTestsPassed then
+    begin
+      Writeln('? 所有测试通过！');
+      Writeln('  序列化时间: ' + FormatFloat('0.000', SerializeResult.ExecutionTime) + ' ms');
+      Writeln('  反序列化时间: ' + FormatFloat('0.000', DeserializeResult.ExecutionTime) + ' ms');
+      Writeln('  总数据大小: ' + FormatFloat('#,##0', SerializeResult.DataSize) + ' 字符');
+      Writeln;
+      Writeln('支持的类型包括：');
+      Writeln('  ? 基本类型: Integer, Double, Currency, Boolean, string');
+      Writeln('  ? 日期时间: TDate, TTime, TDateTime');
+      Writeln('  ? 枚举类型: TEmployeeStatus, TDepartment, TPriority');
+      Writeln('  ? 动态数组: array of Integer/Double/Boolean/string/record/enum');
+      Writeln('  ? 嵌套记录: TAddress, TContactInfo');
+      Writeln('  ? 匿名记录: EmergencyContacts, BoardMembers');
+      Writeln('  ? 打包记录: TShortStringRecord, TFixedArrayRecord, TEdgeCasePackedRecord, TComplexPackedRecord');
+      Writeln('  ? 短字符串: string[10..50]');
+      Writeln('  ? 定长数组: array[0..N] of Integer/Double/Boolean');
+      Writeln('  ? 多维数组: array[0..M, 0..N] of Double');
+    end
+    else
+    begin
+      Writeln('? 部分测试失败');
+      if not SerializeResult.Success then
+        Writeln('  序列化失败: ' + SerializeResult.ErrorMessage);
+      if not DeserializeResult.Success then
+        Writeln('  反序列化失败: ' + DeserializeResult.ErrorMessage);
+      if not IntegrityResult.Success then
+        Writeln('  数据完整性失败: ' + IntegrityResult.ErrorMessage);
+    end;
+    
   except
     on E: Exception do
     begin
-      Writeln('测试执行失败: ' + E.Message);
+      Writeln('测试程序异常: ' + E.Message);
+      Writeln('异常类型: ' + E.ClassName);
     end;
   end;
-end;
-
-begin
-  try
-    RunAllTests;
-  except
-    on E: Exception do
-      Writeln('程序异常: ' + E.Message);
-  end;
-
+  
   Writeln;
   Writeln('按回车键退出...');
-//  Readln;
+  //Readln;
 end.
-
